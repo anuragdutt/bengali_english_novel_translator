@@ -2,7 +2,7 @@
 
 Turn a scanned Bengali novel into an editable Bengali transcription and an English translation. A reader should be able to check any English passage against its Bengali source and the original page, correct a mistake and resume without processing the whole book again.
 
-**Status — Stages 1, 2, 3, 3B, 4 and 4B complete.** The pipeline runs through independent bilingual verification on Guppy. Stage 5 dependencies are declared. Benchmarking and export are planned.
+**Status — The pipeline runs through Stage 5 evaluation on Guppy.** The benchmark works on annotated samples. Representative book measurements require a verified reference, and the 1B comparison requires access to its checkpoint. Export is planned.
 
 ## Start on Guppy
 
@@ -109,7 +109,7 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 | 3B | Independent visual verification and error review | Complete on Guppy. 49 tests passed. The pinned Qwen model ran on synthetic scans with real CPU inference. Accuracy limitations are recorded below. |
 | 4 | Local translation | Complete on Guppy with the real 200M checkpoint and 36 passing tests. An unchanged run reused three translations, and a one-sentence edit regenerated one. The 1B checkpoint still requires access. |
 | 4B | Independent Bengali-to-English verification and correction review | Complete on Guppy. 61 tests passed. Offline Gemma and structural checks surfaced all six seeded defects across eight synthetic passages. See the findings and limitations below. |
-| 5 | Quality and resource evaluation | Evaluation dependencies declared. Benchmarking is planned. |
+| 5 | Quality and resource evaluation | Implemented on Guppy with 67 passing tests and offline synthetic benchmarks. Representative book results and the 1B comparison are pending. |
 | 6 | Bilingual review and export | Planned |
 | 7 | Optional literary refinement and ebook output | Planned |
 
@@ -357,7 +357,7 @@ Open `review/translation.html` for highlighted English evidence, linked scan cro
 
 ### Stage 5 — Evaluate on representative pages
 
-Install the optional dependencies into the project environment with `uv pip install --python .venv/bin/python -e '.[evaluation]'`. RapidFuzz provides Levenshtein distances for OCR character and word error rates. Evaluation reuses the existing OCR and model dependencies for inference and resource measurement. [RapidFuzz](https://pypi.org/project/RapidFuzz/)
+Install the optional dependencies into the project environment with `uv pip install --python .venv/bin/python -e '.[evaluation]'`. RapidFuzz supplies Levenshtein distances for OCR character and word error rates. [RapidFuzz](https://pypi.org/project/RapidFuzz/)
 
 Use 5–10 privately held pages covering narration, dialogue, old typography and a poor scan. Prepare a manually verified Bengali sample. Compare translation from corrected text with translation from raw OCR to isolate OCR errors.
 
@@ -370,6 +370,38 @@ Use 5–10 privately held pages covering narration, dialogue, old typography and
 | Efficiency | Source and generated tokens per passage, batch size, cache hits and model revision |
 
 Compare 1B and 200M on identical passages where access permits. Synchronize GPU work when timing. Keep raw book examples private. **Pass when** the comparison includes observed results, limitations and a justified default. Mark missing measurements explicitly.
+
+#### Run the evaluation
+
+Create a private reference JSON with a `pages` object keyed by scan ID and optional `passages` keyed by aligned passage ID. Page `text` is the independently checked transcription of all visible text in reading order. An optional `tags` array can identify narration, dialogue, old typography or poor scan quality. Each paired passage specifies the corresponding excerpt from the stored raw OCR as `raw_bengali`. Copy `source_sha256` from `segments.jsonl` to catch later Bengali edits. Include every scan touched by a paired passage in the page sample. By default the benchmark checks the entire corrected page against its reference. Supply the verified passage text as `corrected_bengali` when the page differs outside the selected passage.
+
+```json
+{
+  "version": 1,
+  "pages": {"00001": {"text": "মীরা জানালা খুলল।", "tags": ["narration"]}},
+  "passages": {"example-passage-id": {"raw_bengali": "মিরা জানালা খুলল।"}},
+  "judges": {"ocr": {"00001": []}}
+}
+```
+
+After refreshing the OCR and translation verification reports, add the `judges` reference if you want precision and recall. Use scan IDs for pages, `00001:00002` for OCR joins, and passage IDs under `translation`. An empty list explicitly labels a clean unit. Each expected finding has a `category` from the corresponding stage, optional `locations` objects with `page_id` and a `line_id`, `physical_line` or `source_bbox_px`, and optional `target` offsets written as `[start, end]` for English. Score findings by category within each annotated unit. Exact-location scores require every annotated source location and any English offsets to match. Unchecked annotated errors count as misses, and clean-unit false alarm rates use checked clean units. Model-only and combined model and structural scores are reported separately.
+
+```bash
+source .venv/bin/activate
+novel evaluate --book "$BOOK" --reference data/reference.json \
+  --output data/evaluation --measure-ocr --batch-size 4 --trust-reviewed-code
+```
+
+The command loads both pinned translators from the local cache by default. Use `--model 200m` to select one or `--score-only` to score existing artifacts without loading a translator. `--measure-ocr` times a fresh run on ready sample scans and preserves the saved OCR. CPU is the default. `--device cuda` measures peak allocated and reserved memory for the translator on an assigned GPU. Translation model load and one warm-up are timed separately from measured translation batches. Identical normalized inputs share one generation, and the report counts deduplication and persisted cache hits separately. An unchanged rerun retains the previous full timing measurement if one exists.
+
+The output directory holds `evaluation.json` with aggregate measurements, `drafts.jsonl` with private benchmark English and its hash, and `state.sqlite` with resumable translation results. Keep that directory and the reference under ignored `data/` or outside the repository. To record manual fidelity, add `fidelity` to a passage in the reference and key ratings by `200m:corrected`, `200m:raw`, `1b:corrected` or `1b:raw`. Set each rating's `english_sha256` from the corresponding draft and `errors` to a list drawn from `omission`, `addition`, `name`, `pronoun`, `relationship`, `tone` and `other`. Use an empty list for a faithful version. Rerun in the same output directory to score the annotations against the cached drafts. Annotations from synthetic fixtures can set `reviewer` to `synthetic_rubric` and are counted separately from human review.
+
+#### Guppy acceptance results
+
+- On six original synthetic pages, Tesseract measured 1.84% character error and 6.45% word error. All edits occurred on the blurred page. A fresh OCR run took 0.27 seconds across six short scans. These timings reflect the small fixture.
+- Offline CPU IndicTrans2 200M translated all 12 corrected and raw variants with seven unique inputs at batch size four. Loading took 5.11 seconds, warm-up took 0.99 seconds, and measured generation took 3.88 seconds, or 1.81 source sentences per second. Synthetic rubric review found 3/6 corrected and 2/6 raw drafts error-free. The blurred page's raw-OCR translation lost the action that sets the timing of the sentence. The reference and reports contain only synthetic sample material.
+- On the eight seeded bilingual passages from Stage 4B, Gemma had 66.7% category precision and recall, with zero exact matches to the annotated locations and no false alarms on the two clean controls. Adding the structural checker raised precision to 71.4% and recall to 83.3%, with one exact location match.
+- The pinned 1B snapshot was incomplete locally. The evaluation recommends 200M for local translation because it completed every pair. Comparative quality and GPU measurements are unavailable. Representative book measurements still need an independently verified Bengali reference.
 
 ### Stage 6 — Review and export
 

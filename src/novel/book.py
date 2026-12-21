@@ -14,6 +14,14 @@ class BookError(Exception):
     """An actionable error that can be shown without exposing book content."""
 
 
+def text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def digest(value) -> str:
+    return text_hash(json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+
 @contextmanager
 def book_lock(root: Path):
     root.mkdir(parents=True, exist_ok=True)

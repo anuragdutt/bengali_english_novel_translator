@@ -6,8 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .book import BookError, staged_file
-from .ocr_evidence import text_hash
+from .book import BookError, staged_file, text_hash
 from .translate import _passages, _state
 
 SCHEMA = """

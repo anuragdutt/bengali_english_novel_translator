@@ -1,6 +1,5 @@
 """Save resumable translations and keep every passage linked to its source."""
 
-import hashlib
 import json
 import sqlite3
 from collections import Counter
@@ -8,7 +7,7 @@ from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from .book import BookError, book_lock, read_json, read_manifest, staged_file
+from .book import BookError, book_lock, read_json, read_manifest, staged_file, text_hash
 from .translation_model import BatchMemoryError, ModelSettings, PassageError, load_backend, normalize
 
 SCHEMA = """
@@ -28,10 +27,6 @@ CREATE TABLE IF NOT EXISTS translation_overrides (
 """
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def _passages(root: Path) -> list[dict]:
     try:
         with (root / "segments.jsonl").open(encoding="utf-8") as stream:
@@ -44,7 +39,7 @@ def _passages(root: Path) -> list[dict]:
     for passage in passages:
         if (not isinstance(passage, dict) or not isinstance(passage.get("id"), str) or not passage["id"]
                 or passage["id"] in ids or not isinstance(passage.get("text"), str) or not passage["text"].strip()
-                or passage.get("source_sha256") != _digest(passage["text"])
+                or passage.get("source_sha256") != text_hash(passage["text"])
                 or not isinstance(passage.get("page_ids"), list) or not isinstance(passage.get("source_spans"), list)):
             raise BookError("Invalid or duplicate aligned passage. Run novel align again.")
         ids.add(passage["id"])
@@ -74,7 +69,7 @@ def _state(root: Path):
 
 
 def _cache_key(text: str, verse: bool, provenance: str) -> str:
-    return _digest(json.dumps([text, verse, provenance], ensure_ascii=False))
+    return text_hash(json.dumps([text, verse, provenance], ensure_ascii=False))
 
 
 def _save_result(db: sqlite3.Connection, key: str, result: dict) -> None:
@@ -97,7 +92,7 @@ def _ocr_review_state(root: Path) -> dict:
         status = row["status"]
         path = root / "bn" / f"{page_id}.txt"
         if status in {"verified", "flagged"} and (not path.is_file() or
-                _digest(path.read_bytes().decode("utf-8")) != row.get("source_sha256")):
+                text_hash(path.read_bytes().decode("utf-8")) != row.get("source_sha256")):
             status = "unverified"
         pages[page_id] = {"page_id": page_id, "status": status, "open_issues": row.get("open_issues", 0)}
     for join in report["joins"]:

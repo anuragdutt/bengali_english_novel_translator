@@ -75,8 +75,8 @@ def _parse_tsv(tsv: str, page: dict) -> tuple[list[dict], str]:
     return regions, "\n".join(transcription) + "\n" if transcription else ""
 
 
-def _tesseract_page(root: Path, page: dict, engine: str) -> dict:
-    with TemporaryDirectory(dir=root / "ocr") as temp:
+def _tesseract_page(root: Path, page: dict, engine: str, *, scratch: Path | None = None) -> dict:
+    with TemporaryDirectory(dir=scratch if scratch is not None else root / "ocr") as temp:
         prefix = Path(temp) / "result"
         run_tool(["tesseract", str(root / page["ocr_image"]), str(prefix), "-l", "ben", "--psm", "3",
                   "-c", "tessedit_create_tsv=1", "-c", "tessedit_create_hocr=1"])

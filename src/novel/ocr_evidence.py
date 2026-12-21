@@ -1,7 +1,6 @@
 """Prepare raw scan views and validate their visual evidence."""
 
 import hashlib
-import json
 import math
 import unicodedata
 from collections import Counter
@@ -11,7 +10,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from .book import staged_file
+from .book import digest as digest
+from .book import staged_file, text_hash as text_hash
 from .geometry import map_box, orientation_to_source
 from .layout import comparison_text
 from .ocr_judge import JudgeError
@@ -23,14 +23,6 @@ OPERATIONS = frozenset({"replace", "delete", "insert_before", "insert_after"})
 ORIENT = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM,
           5: Image.Transpose.TRANSPOSE, 6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
           8: Image.Transpose.ROTATE_90}
-
-
-def digest(value) -> str:
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-
-
-def text_hash(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _overlaps(a, b) -> bool:

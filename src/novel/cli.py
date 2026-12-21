@@ -115,6 +115,19 @@ def _translation_review(args: argparse.Namespace) -> int:
     return decide_translation(args.book.resolve(), args.issue, args.action, args.from_file)
 
 
+def _evaluate(args: argparse.Namespace) -> int:
+    from .evaluation import evaluate
+
+    try:
+        return evaluate(args.book.resolve(), args.reference.resolve(), args.output.resolve(),
+                        models=[] if args.score_only else args.model or ["200m", "1b"],
+                        batch_size=args.batch_size, device=args.device, precision=args.precision,
+                        measure_runtime=args.measure_ocr, trust_reviewed_code=args.trust_reviewed_code)
+    except KeyboardInterrupt:
+        print("Evaluation interrupted. Completed translation batches are available for resume.", file=sys.stderr)
+        return 130
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="novel", description="Bengali OCR and English translation pipeline."
@@ -175,9 +188,22 @@ def main(argv: list[str] | None = None) -> int:
     bilingual_review.add_argument("--action", required=True, choices=("accept", "edit", "dismiss", "defer", "undo"))
     bilingual_review.add_argument("--from-file", type=Path, help="UTF-8 replacement for the exact proposed English span.")
     bilingual_review.set_defaults(handler=_translation_review)
+    evaluation = commands.add_parser("evaluate", help="Score a private annotated sample and benchmark local translation.")
+    evaluation.add_argument("--reference", required=True, type=Path, help="Private evaluation reference JSON.")
+    evaluation.add_argument("--output", required=True, type=Path, help="Separate private directory for metrics, drafts and cache.")
+    model_selection = evaluation.add_mutually_exclusive_group()
+    model_selection.add_argument("--model", choices=("200m", "1b"), action="append",
+                                 help="Benchmark only the specified model. Repeat to compare both.")
+    model_selection.add_argument("--score-only", action="store_true", help="Score existing OCR and judge artifacts without translation.")
+    evaluation.add_argument("--batch-size", type=_positive_int, default=4)
+    evaluation.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    evaluation.add_argument("--precision", choices=("float32", "float16", "bfloat16"), default="float32")
+    evaluation.add_argument("--measure-ocr", action="store_true", help="Time fresh OCR on the sample without changing its saved OCR.")
+    evaluation.add_argument("--trust-reviewed-code", action="store_true", help="Allow the reviewed local IndicTrans2 checkpoint code.")
+    evaluation.set_defaults(handler=_evaluate)
     for command in (ingest, ocr):
         command.add_argument("--limit", type=_positive_int, help="Process only the first N pages.")
-    for command in (ingest, ocr, align, review, verification, ocr_review, translation, override, bilingual, bilingual_review):
+    for command in (ingest, ocr, align, review, verification, ocr_review, translation, override, bilingual, bilingual_review, evaluation):
         command.add_argument("--book", required=True, type=Path, help="Local book work directory.")
     args = parser.parse_args(argv)
     try:
