@@ -84,11 +84,19 @@ def _validate_with_partial_findings(result, views, contexts, judge):
 def _run_check(db, backend, views, segments, neighbors, judge, joined):
     images, contexts = [], []
     independent_runs = 0
+    reading_failures = []
     for view in views:
         image = view.crop()
         # Preserve the complete page or crop; downscale only to bound model cost.
         image.thumbnail((1200, 1200))
-        reading, ran = _read(db, backend, view, image, judge)
+        try:
+            reading, ran = _read(db, backend, view, image, judge)
+        except JudgeError as error:
+            if str(error) not in {"model_output_token_cap", "invalid_model_json", "invalid_model_object",
+                                  "invalid_independent_reading", "invalid_visual_box"}:
+                raise
+            reading_failures.append(str(error))
+            reading, ran = {"status": "unavailable", "lines": []}, True
         independent_runs += int(ran)
         images.append(image)
         contexts.append(view.evidence(reading, segments[view.photo.page_id]))
@@ -107,7 +115,13 @@ def _run_check(db, backend, views, segments, neighbors, judge, joined):
                                 "The judge read this scan as blank, but the editable page contains text. Check the scan manually."),
                    "suggestion": None, "edit": None} for view in unclear]}
     else:
-        result = backend.compare(images, payload)
+        try:
+            result = backend.compare(images, payload)
+        except JudgeError as error:
+            if not reading_failures:
+                raise
+            reason = f"independent_reading_{reading_failures[0]}; comparison_{error}"
+            return _unverified(reason), independent_runs
     verdict, findings, error = _validate_with_partial_findings(result, views, contexts, judge)
     if len(views) == 1 and contexts[0]["id"] == "page":
         signals, agreement = agreement_signals(contexts[0])
@@ -136,7 +150,11 @@ def _run_check(db, backend, views, segments, neighbors, judge, joined):
     status = {"pass": "verified", "flag": "flagged", "uncertain": "unverified"}[verdict]
     reason = error or ("independent_blank_conflicts_with_transcription" if blank_conflicts else
                        "independent_reading_unreadable" if unreadable else "judge_abstained")
-    if status != "unverified":
+    if reading_failures:
+        status = "unverified"
+        incomplete = f"independent_reading_{reading_failures[0]}"
+        reason = f"{incomplete}; comparison_{error}" if error else incomplete
+    elif status != "unverified":
         reason = None
     return {"status": status, "reason": reason, "findings": findings}, independent_runs
 

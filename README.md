@@ -74,7 +74,7 @@ Also accept a folder of numbered scans or a UTF-8 text file. For text input, ski
 
 #### Run the judges on assigned GPUs
 
-Use `--device cuda --workers N` with translation or either verification command when the book needs more throughput. Each worker loads the same pinned model onto one visible GPU and processes a separate subset of the book. OCR review workers can still read neighboring scans for join checks. Bilingual review workers use the original adjacent passages for context. The coordinator publishes one ordered draft or review from the committed results. A changed verification run reuses completed checks and retries unverified ones.
+Use `--device cuda --workers N` with translation or either verification command when the book needs more throughput. Each worker loads the same pinned model onto one visible GPU and processes a separate subset of the book. OCR review workers can still read neighboring scans for join checks. Bilingual review workers use the original adjacent passages for context. The coordinator publishes one ordered draft or review from the committed results. A changed verification run reuses completed checks and retries unverified ones. If the independent visual reading exceeds its output budget, the scan stays unverified and the report can still retain findings from the direct image comparison.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1 novel verify-ocr --book "$BOOK" --device cuda --workers 2

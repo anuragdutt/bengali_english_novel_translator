@@ -348,3 +348,22 @@ def test_ocr_worker_partitions_keep_cross_worker_join_and_merge_once(tmp_path, s
     assert report["joins"][0]["status"] == "flagged"
     assert report["statistics"]["cached_checks"] == 5
     assert sum(kind == "compare" for kind, _ in substitute) == 5
+
+
+def test_capped_independent_read_preserves_visual_findings_without_marking_page_verified(tmp_path, substitute, monkeypatch):
+    make_fixture(tmp_path, simple=True)
+
+    def cap(*args):
+        raise JudgeError("model_output_token_cap")
+
+    def compare(self, images, evidence):
+        assert evidence["views"][0]["reading"]["status"] == "unavailable"
+        return {"verdict": "flag", "findings": [_issue("spelling", _location(line="00001-l1"))]}
+
+    monkeypatch.setattr(FixtureJudge, "read", cap)
+    monkeypatch.setattr(FixtureJudge, "compare", compare)
+    assert _verify(tmp_path) == 1
+    report = read_json(tmp_path / "review/ocr-status.json")
+    assert report["pages"][0]["status"] == "unverified"
+    assert report["pages"][0]["reason"] == "independent_reading_model_output_token_cap"
+    assert [row["category"] for row in _issues(tmp_path)] == ["spelling"]
