@@ -2,7 +2,7 @@
 
 Turn a scanned Bengali novel into an editable Bengali transcription and an English translation. A reader should be able to check any English passage against its Bengali source and the original page, correct a mistake and resume without processing the whole book again.
 
-**Status — Stage 1 implementation.** The `novel doctor` CLI and offline tests are in place. The editable install and runtime acceptance checks are pending under the current no-Python-script instruction. Stages 2–7 remain planned.
+**Status — Stage 1 complete.** The editable install, CLI smoke checks and offline test suite passed on Guppy. The remaining stages are planned.
 
 ## Start on Guppy
 
@@ -94,7 +94,7 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 
 | Stage | Deliverable | Status |
 |---|---|---|
-| 1 | Environment and CLI | Implemented. Bash activation and host inspection verified on Guppy. Editable install, CLI smoke checks and pytest pending. |
+| 1 | Environment and CLI | Complete on Guppy. Editable install, `novel --help`, `novel doctor` and 11 offline tests passed. |
 | 2 | Page ingestion and Bengali OCR | Planned |
 | 3 | Layout-preserving correction and passage alignment | Planned |
 | 3B | Independent visual verification and error review | Planned |
@@ -121,9 +121,9 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 
 #### Local setup and acceptance
 
-On Guppy, `.venv` was assembled in Bash with interpreter symlinks to `/usr/bin/python3.12`, `include-system-site-packages = false` in `pyvenv.cfg`, and the system CPython Bash activation template filled in for the project path. Bash activation, interpreter resolution and Git exclusion were verified. The environment contains no project dependencies yet.
+On Guppy, `.venv` was assembled in Bash with interpreter symlinks to `/usr/bin/python3.12`, `include-system-site-packages = false` in `pyvenv.cfg`, and the system CPython Bash activation template filled in for the project path. Bash activation, interpreter resolution and Git exclusion were verified.
 
-For a fresh environment, create `.venv` with `uv venv --python /usr/bin/python3.12 .venv`. When Python execution is authorized, run the acceptance commands below from the project root. The core and test install uses no OCR or translation extras and downloads no model weights.
+For a fresh environment, create `.venv` with `uv venv --python /usr/bin/python3.12 .venv`, then run the acceptance commands below from the project root. The core and test install uses no OCR or translation extras and downloads no model weights.
 
 ```bash
 source .venv/bin/activate
@@ -132,6 +132,8 @@ novel --help
 novel doctor
 python -m pytest -q
 ```
+
+On Guppy, the editable install succeeded with `uv` 0.8.24 and pytest 8.4.2. Both CLI smoke checks exited successfully and all 11 tests passed. `novel doctor` confirmed the virtual environment, Poppler and NVIDIA driver visibility. It reported missing optional OCR and translation components, so Bengali OCR and PyTorch CUDA remain unverified.
 
 The Python package groups are `ocr` (Pillow), `translation` (PyTorch, Transformers and IndicTransToolkit) and `test` (pytest). Poppler and Tesseract are external tools. The doctor reports missing optional tools without failing the command, uses package metadata for Transformers and IndicTransToolkit, and queries CUDA through PyTorch when it is installed. `nvidia-smi` reports driver inventory separately from PyTorch device visibility. The offline tests substitute external tools and PyTorch.
 
