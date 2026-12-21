@@ -2,7 +2,7 @@
 
 Turn a scanned Bengali novel into an editable Bengali transcription and an English translation. A reader should be able to check any English passage against its Bengali source and the original page, correct a mistake and resume without processing the whole book again.
 
-**Status — build specification.** This initial commit contains the plan and Codex prompts. The application commands below describe the interface to implement. No model performance or GPU compatibility has been established on Guppy.
+**Status — Stage 1 implementation.** The `novel doctor` CLI and offline tests are in place. The editable install and runtime acceptance checks are pending under the current no-Python-script instruction. Stages 2–7 remain planned.
 
 ## Start on Guppy
 
@@ -79,7 +79,7 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 
 | Stage | Deliverable | Status |
 |---|---|---|
-| 1 | Environment and CLI | Planned |
+| 1 | Environment and CLI | Implemented. Bash activation and host inspection verified on Guppy. Editable install, CLI smoke checks and pytest pending. |
 | 2 | Page ingestion and Bengali OCR | Planned |
 | 3 | Correction and passage alignment | Planned |
 | 4 | Local translation | Planned |
@@ -93,6 +93,30 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 - Create a project-local `.venv`, `pyproject.toml`, `src/novel/`, `tests/` and `.gitignore`. Separate core, OCR, translation and test dependencies. Document the exact setup that worked.
 - Implement `novel doctor` with clear checks for Poppler, Tesseract, Bengali language data, PyTorch, CUDA, Transformers and IndicTransToolkit. Distinguish absent optional components from fatal errors. Never dump secrets.
 - **Pass when** a fresh editable install runs `novel --help`, `novel doctor` and `python -m pytest -q` without downloading model weights. Test missing tools and CPU-only diagnostics.
+
+#### Guppy environment
+
+- Ubuntu 24.04.5 LTS, system CPython 3.12.3, and `uv` 0.8.24. The login shell exposed Anaconda Python 3.12.2. The project environment uses `/usr/bin/python3.12`.
+- The host reported 32 physical cores (64 logical CPUs), 251 GiB of RAM and 5.6 TiB available on the project filesystem at inspection.
+- `nvidia-smi` saw four RTX A6000s (compute capability 8.6, 46,068 MiB each), all with about 42,589 MiB in use at inspection. Driver 550.163.01 reported CUDA 12.4, and the local `nvcc` reported toolkit 12.0. This driver meets NVIDIA's minimum for CUDA 12.x minor-version compatibility, subject to its feature limits. PyTorch CUDA execution remains unverified. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)
+- No scheduler variables, common scheduler commands, or CUDA device visibility masks were observed in the session. Device use is subject to the host's allocation policy.
+- Poppler 24.02.0 provided `pdftoppm` and `pdfinfo`. Tesseract was absent from PATH, so Bengali language data could not be checked.
+
+#### Local setup and acceptance
+
+On Guppy, `.venv` was assembled in Bash with interpreter symlinks to `/usr/bin/python3.12`, `include-system-site-packages = false` in `pyvenv.cfg`, and the system CPython Bash activation template filled in for the project path. Bash activation, interpreter resolution and Git exclusion were verified. The environment contains no project dependencies yet.
+
+For a fresh environment, create `.venv` with `uv venv --python /usr/bin/python3.12 .venv`. When Python execution is authorized, run the acceptance commands below from the project root. The core and test install uses no OCR or translation extras and downloads no model weights.
+
+```bash
+source .venv/bin/activate
+uv pip install --python .venv/bin/python -e '.[test]'
+novel --help
+novel doctor
+python -m pytest -q
+```
+
+The Python package groups are `ocr` (Pillow), `translation` (PyTorch, Transformers and IndicTransToolkit) and `test` (pytest). Poppler and Tesseract are external tools. The doctor reports missing optional tools without failing the command, uses package metadata for Transformers and IndicTransToolkit, and queries CUDA through PyTorch when it is installed. `nvidia-smi` reports driver inventory separately from PyTorch device visibility. The offline tests substitute external tools and PyTorch.
 
 ### Stage 2 — Page ingestion and Bengali OCR
 
