@@ -35,6 +35,7 @@ For each subsequent stage, use the prompt below with the stage number filled in.
 | Independent OCR judge | [Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) via local Transformers, pending Bengali evaluation | Compare the actual scan with corrected text and page layout |
 | Translation | PyTorch and Hugging Face Transformers | Local batched inference without a paid translation API |
 | Model | [IndicTrans2 Indic → English 1B](https://huggingface.co/ai4bharat/indictrans2-indic-en-1B) | Dedicated first-pass translation without chat prompts |
+| Independent translation judge | [Google Gemma 4 E4B IT](https://huggingface.co/google/gemma-4-E4B-it) via local Transformers in text-only mode, pending Bengali evaluation | Compare each English passage with its Bengali source and flag specific corrections |
 | Smaller baseline | [IndicTrans2 distilled 200M](https://huggingface.co/ai4bharat/indictrans2-indic-en-dist-200M) | Measure resource use against translation quality |
 | Persistence | SQLite plus UTF-8 text and JSONL | Resume interrupted runs and keep human edits inspectable |
 | Review | Local HTML with page and paragraph links | Compare scan, Bengali and English together |
@@ -61,6 +62,10 @@ novel align --book "$BOOK"
 novel verify-ocr --book "$BOOK" --scope changed
 novel status --book "$BOOK"
 novel translate --book "$BOOK" --model 1b --batch-size 8
+novel verify-translation --book "$BOOK" --scope all
+novel review --book "$BOOK" --phase translation
+# Apply or dismiss suggestions in review, then recheck affected passages.
+novel verify-translation --book "$BOOK" --scope changed
 novel export --book "$BOOK" --formats txt,html
 novel status --book "$BOOK"
 ```
@@ -76,8 +81,9 @@ Also accept a folder of numbered scans or a UTF-8 text file. For text input, ski
 | `ocr/00001.json` | Raw OCR, word boxes and confidence values |
 | `bn/00001.txt` | Editable Bengali transcription |
 | `layout/00001.json` | Source coordinates, page labels, ordered blocks, paragraphs, physical lines and style spans |
-| `review/issues.jsonl` | Local findings, supporting regions and review decisions |
+| `review/issues.jsonl` | OCR findings, supporting regions and review decisions |
 | `review/issues.csv` | Spreadsheet-friendly list sorted by scan, paragraph and line |
+| `review/translation-issues.jsonl` and `review/translation-issues.csv` | English corrections, Bengali source references and decision history |
 | `segments.jsonl` | Ordered passages with page IDs, source spans and paragraph boundaries |
 | `state.sqlite` | Stage status, errors, cached translations and manual overrides |
 | `exports/` | Bengali and English books, bilingual HTML and review report |
@@ -93,6 +99,7 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 | 3 | Layout-preserving correction and passage alignment | Planned |
 | 3B | Independent visual verification and error review | Planned |
 | 4 | Local translation | Planned |
+| 4B | Independent Bengali-to-English verification and correction review | Planned |
 | 5 | Quality and resource evaluation | Planned |
 | 6 | Bilingual review and export | Planned |
 | 7 | Optional literary refinement and ebook output | Planned |
@@ -126,7 +133,7 @@ Number scans, visible paragraph fragments and physical text lines from 1 in read
 
 ### Stage 3B — Independent visual verification and error review
 
-**Run after alignment and before English translation.** Verify the corrected Bengali transcription against the pixels. English fidelity is evaluated separately in Stage 5. The judge proposes changes. Only the reviewer applies them.
+**Run after alignment and before English translation.** Verify the corrected Bengali transcription against the pixels. Stage 4B checks individual translations. Stage 5 measures both judges against human review. The judge proposes changes. Only the reviewer applies them.
 
 1. Load a local vision-language checkpoint distinct from the OCR engine and any correction model. Start with the candidate in Design choices. Pin its revision, check compatibility with the translation environment and use a separate environment if necessary. Benchmark Bengali print before adopting it. Release the judge from GPU memory before loading the translator.
 2. Inspect every full page for omitted blocks, extra content, reading order, indentation, headings and line structure. Use overlapping high-resolution crops for fine print. Generate an independent reading from each crop before showing the model the proposed correction. Include adjacent lines and both sides of every cross-page join in the comparison. Never rely only on low OCR confidence or crop only regions already detected by OCR.
@@ -157,6 +164,39 @@ Every record needs an issue ID, all source locations including paragraph-relativ
 - Use CPU float32 or supported GPU precision. Respect the model's actual token limits. Split long passages at safe boundaries and flag capped output. Never silently truncate. Reduce batch size on GPU memory exhaustion and preserve completed batches.
 - **Pass when** an actual checkpoint translates the example below, a second identical run performs no generation, and a one-sentence edit regenerates only affected results. Test failure recovery with a fake backend separately. If weights are unavailable, record the integration check as blocked.
 
+### Stage 4B — Independent Bengali-to-English verification and correction review
+
+Run after Stage 4 and after any change to the English text, including literary edits in Stage 7. Review every translated passage against the corrected Bengali. Keep this queue separate from Stage 3B so a reader can distinguish a transcription error from a translation error.
+
+#### Model independence
+
+Use Qwen3-VL-4B-Instruct for scan verification and Gemma 4 E4B IT for bilingual review. Keep the translator and both judges independently configurable. Validate resolved checkpoint identities and model families at startup and in `novel doctor`. Reject a shared judge family, including aliases, quantizations or different revisions of the same model. Prevent the translator or a model that rewrote a passage from judging its own output. Record the actual model ID, pinned revision and prompt version for each check. If the chosen judge is unavailable, mark its checks unverified and explain why. Never silently fall back to the other judge.
+
+#### How to check a translation
+
+1. Compare ordered source and target segment IDs before model inference. Flag missing, extra, duplicated and reordered passages. Check chapter headings, paragraph boundaries, emphasis, dialogue turns and verse breaks. Allow natural English line wrapping and legitimate sentence splits or joins with explicit source links.
+2. Give the judge the corrected Bengali, proposed English, nearby dialogue and relevant approved glossary entries. Use a bounded context window and concise structured output. Limit suggestions to affected spans. Avoid generating a second full translation. Batch local inference and release the translator first when GPU memory is limited.
+3. Check omissions, unsupported additions, negation, tense, speaker identity, pronouns, names, kinship, quantities, idioms and shifts in formality or tone. Preserve deliberate ambiguity. Separate optional stylistic suggestions from meaning errors. Accept faithful paraphrases. If the source looks suspect, link a request for OCR review to Stage 3B and keep the English finding pending.
+4. Require a verdict for every segment. Use `pass`, `flag` or `uncertain`. Validate evidence against the actual strings and stored source mapping. A missing response, invalid span, malformed output or truncated batch is unverified. Retry affected passages separately. Report checked, flagged, uncertain, unverified and stale counts independently.
+5. Cache by passage ID, source and English hashes, source mapping, relevant context and glossary, judge revision and settings. A changed run must recheck new, stale, failed and affected neighboring passages. Keep previous decisions for audit. Changing English alone must never trigger fresh OCR or overwrite a manual translation.
+
+#### What the reviewer sees
+
+Show separate OCR and Translation tabs in the offline review interface. Sort by source order and filter by severity, issue type and decision. Each translation finding includes the printed page, scan index, paragraph, physical page line range, paragraph-relative line range and scan boxes from Stage 3. Retain all locations for cross-page text. Highlight the exact English span by segment ID and character offsets. For an omission, highlight the insertion point. If precise alignment is uncertain, show the enclosing passage and mark the location approximate.
+
+Display the scan crop, Bengali evidence, current English, proposed replacement, short explanation and outstanding OCR warnings together. Print issue counts, locations and local report paths in the terminal. Keep book excerpts in the local reports only.
+
+Illustrative findings using invented locations
+
+| Printed page | Scan | Paragraph | Page line | Bengali evidence | Current English | Suggested correction | Reason |
+|---|---:|---:|---:|---|---|---|---|
+| ৪২ | 46 | 3 | 12 | মীরা আসেনি। | Mira came. | Mira did not come. | Negation lost |
+| ৪৩ | 47 | 2 | 8–9 | তিন দিন পরে | two days later | three days later | Wrong quantity |
+
+Use stable issue IDs and keep the original model output. Let the reader accept, edit, dismiss, defer or undo each proposal. Apply only explicitly selected changes to the current version. Reject stale replacements and reopen the affected finding. Recheck the revised passage and retain the reviewer's decision. Keep open issues visible in draft exports. A model verdict alone never changes the manuscript.
+
+**Acceptance checks.** Seed lost negation, a missing clause, a fabricated detail, a wrong speaker, a broken verse and a cross-page omission. Include faithful paraphrases and ambiguous pronouns as controls. Test highlighted locations, both report formats, independent model validation, unavailable judges, undo, reruns and stale decisions. Verify that a clean OCR verdict cannot suppress an English error. Run a real bilingual checkpoint and report misses separately from mocked tests.
+
 ### Stage 5 — Evaluate on representative pages
 
 Use 5–10 privately held pages covering narration, dialogue, old typography and a poor scan. Prepare a manually verified Bengali sample. Compare translation from corrected text with translation from raw OCR to isolate OCR errors.
@@ -164,7 +204,7 @@ Use 5–10 privately held pages covering narration, dialogue, old typography and
 | Measure | How to report it |
 |---|---|
 | OCR quality | Character and word edit distances divided by reference lengths, with Unicode and whitespace normalization documented |
-| Judge quality | Compare with human annotations. Report precision, recall, false alarms on clean pages, abstentions, exact location matches and coverage by error type |
+| Judge quality | Score OCR and translation judges separately against human annotations. Report precision, recall, false alarms on clean pages, abstentions, exact location matches and coverage by error type |
 | Fidelity | Human review of omissions, additions, names, pronouns, relationships and tone per passage |
 | Runtime | Separate model load, OCR and warm inference. Report pages/minute, sentences/second and peak GPU memory |
 | Efficiency | Source and generated tokens per passage, batch size, cache hits and model revision |
@@ -176,6 +216,7 @@ Compare 1B and 200M on identical passages where access permits. Synchronize GPU 
 - Produce `bengali.txt`, `english.txt`, `review.html` and a list of unresolved passages. Escape HTML and use fonts with Bengali shaping support. Link every translation to the corresponding page or pages.
 - Export `bengali-layout.html` with fixed page dimensions, a selectable Bengali layer, a scan overlay toggle and highlighted findings. Preserve line and page breaks in a separate UTF-8 layout export. Plain text cannot encode fonts or exact placement. Preserve paragraph structure, headings, emphasis and verse in English while allowing English prose to wrap naturally.
 - Verify rendered page order, indents, line positions and paragraph breaks against known fixtures. Check that a report link still lands on the correct physical line after reflow.
+- Include both review queues in the report. Track unresolved OCR and translation issues separately and recheck any edited English before marking it verified.
 - Support manual English corrections, stale flags and re-export without inference. Display pending or failed segments explicitly.
 - **Pass when** both manuscripts preserve chapter order, repeated dialogue survives, manual overrides survive regeneration and the reader works offline.
 
