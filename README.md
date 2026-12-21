@@ -125,9 +125,11 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 | 3B | Independent visual verification and error review | Complete on Guppy. 49 tests passed. The pinned Qwen model ran on synthetic scans with real CPU inference. Accuracy limitations are recorded below. |
 | 4 | Local translation | Complete on Guppy with the real 200M checkpoint and 36 passing tests. An unchanged run reused three translations, and a one-sentence edit regenerated one. The 1B checkpoint still requires access. |
 | 4B | Independent Bengali-to-English verification and correction review | Complete on Guppy. 61 tests passed. Offline Gemma and structural checks surfaced all six seeded defects across eight synthetic passages. See the findings and limitations below. |
-| 5 | Quality and resource evaluation | Implemented on Guppy with 67 passing tests and offline synthetic benchmarks. Representative book results and the 1B comparison are pending. |
+| 5 | Quality and resource evaluation | Implemented on Guppy with 67 passing tests and offline synthetic benchmarks. Representative accuracy measurements and the 1B comparison are pending. |
 | 6 | Bilingual review and export | Complete on Guppy. 75 tests and an offline Firefox review check passed. |
 | 7 | Optional literary refinement and ebook output | Complete on Guppy. 83 tests, EPUBCheck, searchable Bengali PDF, and an offline literary benchmark passed their functional checks. |
+
+The [full PDF run on Guppy](#full-pdf-run-on-guppy) records the two-book verification and export results.
 
 ### Stage 1 — Environment and CLI
 
@@ -480,6 +482,13 @@ The export writes `bengali.epub`, `english.epub`, `bengali.pdf` and `english.pdf
 - All 83 tests passed, including eight Stage 7 tests. Both two-chapter EPUBs passed EPUBCheck 5.3.0 with zero errors or warnings. Poppler confirmed the Bengali PDF's embedded Bengali font, chapter order and extractable conjuncts and vowel marks. Rendered PDF pages were inspected locally. [EPUBCheck 5.3.0](https://github.com/w3c/epubcheck/releases/tag/v5.3.0)
 - The real offline benchmark used six original synthetic passages and the same pinned IndicTrans2 200M baseline used in Stage 5. Its polite, familiar and pointed address examples met all four register phrase criteria. Prompt version 2 improved none of the 19 criteria and introduced one fidelity regression with glossary alone and two with added context.
 - Prompt version 3 was tested on the three glossary passages. The original drafts passed 4 of 12 criteria. The glossary-only run passed 6, improving three term criteria and regressing one fidelity criterion. With neighboring context it passed 4, improving two term criteria and regressing two fidelity criteria. One suggestion changed who wrote a letter and another copied neighboring text into the current passage. Literary editing remains opt-in and subject to explicit review. Accepting and undoing a real proposal on a synthetic copy restored the draft byte-for-byte.
+
+#### Full PDF run on Guppy
+
+- Two local PDFs yielded 210 scans and 7,152 aligned passages at 200 dpi. Seven scans yielded no Bengali OCR text. IndicTrans2 200M produced 7,083 complete English drafts, 67 drafts that hit the output limit, and two empty results. The run used two independent GPU workers per book on four RTX A6000s.
+- Qwen3-VL reported 69 visual findings, including 54 spelling and 10 reading-order findings. It marked 118 pages verified, nine flagged, and 83 unverified. Of 173 possible page joins, it marked two verified, nine flagged, and 162 unverified.
+- Gemma and the structural checks recorded 2,904 findings across 2,876 flagged passages. Omissions were most common, followed among specific categories by pronoun and structure findings. The final coverage also included 3,983 verified, 18 uncertain, and 275 unverified passages. These are model verdicts. Representative accuracy measurement still requires a human-verified reference.
+- All 88 tests passed. The four EPUBs passed EPUBCheck 5.3.0 with zero warnings or errors. Both offline readers passed 30,165 relative link and anchor checks in total. Raw Poppler extraction preserved the non-whitespace text in all four PDFs. Poppler's default extraction changed some word breaks and removed some line-end hyphens.
 
 ## Original smoke-test passage
 
