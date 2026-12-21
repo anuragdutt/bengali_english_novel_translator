@@ -2,7 +2,7 @@
 
 Turn a scanned Bengali novel into an editable Bengali transcription and an English translation. A reader should be able to check any English passage against its Bengali source and the original page, correct a mistake and resume without processing the whole book again.
 
-**Status — The pipeline runs through Stage 6 export on Guppy.** Stage 5 can evaluate annotated samples. Representative book measurements require a verified reference, and the 1B comparison requires access to its checkpoint.
+**Status — The pipeline runs through Stage 7 on Guppy.** EPUB and searchable PDF editions are available alongside the offline review. Representative book measurements require a verified reference, and the 1B comparison requires access to its checkpoint.
 
 ## Start on Guppy
 
@@ -91,12 +91,13 @@ Also accept a folder of numbered scans or a UTF-8 text file. For text input, ski
 | `review/translation-issues.jsonl` and `review/translation-issues.csv` | English corrections, Bengali source references and decision history |
 | `review/translation.html` and `review/translation-status.json` | Offline bilingual review and per-passage judge coverage |
 | `review/translation-evidence/` and `review/translation-ocr-requests.jsonl` | Source scan crops and requests to verify suspect Bengali |
+| `review/literary.html`, `review/literary-proposals.jsonl`, and `review/literary-evaluation.json` | Optional original and revised English drafts, proposal history, and paired benchmark scores |
 | `models.json` and `translation-glossary.json` | Optional pinned judge checkpoints and approved Bengali-to-English terms |
 | `segments.jsonl` | Ordered passages with page IDs, source spans and paragraph boundaries |
 | `translations.jsonl` | Ordered English draft with passage IDs, source spans, model provenance and per-passage status |
 | `english-emphasis.json` | Optional saved English emphasis ranges keyed by passage ID and English text hash |
 | `state.sqlite` | Stage status, errors, cached translations and manual overrides |
-| `exports/` | Bengali and English text, layout-preserving Bengali text and HTML, bilingual review, and unresolved passage report |
+| `exports/` | Bengali and English text, layout-preserving Bengali text and HTML, bilingual review, unresolved passage report, EPUB, and searchable PDF |
 
 Preserve original scans and raw OCR. Never silently replace corrected files. Write derived files atomically. Track each passage separately even when its text repeats. Cache by normalized text, source and target language, model revision, preprocessing version and decoding settings. Include relevant glossary and context hashes when those features are enabled. A changed source should flag its manual translation for review while retaining the original edit.
 
@@ -112,7 +113,7 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 | 4B | Independent Bengali-to-English verification and correction review | Complete on Guppy. 61 tests passed. Offline Gemma and structural checks surfaced all six seeded defects across eight synthetic passages. See the findings and limitations below. |
 | 5 | Quality and resource evaluation | Implemented on Guppy with 67 passing tests and offline synthetic benchmarks. Representative book results and the 1B comparison are pending. |
 | 6 | Bilingual review and export | Complete on Guppy. 75 tests and an offline Firefox review check passed. |
-| 7 | Optional literary refinement and ebook output | Planned |
+| 7 | Optional literary refinement and ebook output | Complete on Guppy. 83 tests, EPUBCheck, searchable Bengali PDF, and an offline literary benchmark passed their functional checks. |
 
 ### Stage 1 — Environment and CLI
 
@@ -436,6 +437,35 @@ All 75 tests passed on Guppy, including eight Stage 6 tests for chapter order, r
 ### Stage 7 — Optional improvements
 
 Evaluate a glossary for names and kinship terms, limited neighboring context and selective literary editing. Test whether shifts between আপনি, তুমি and তুই survive in tone. Keep original and revised translations side by side. Benchmark improvements against Stage 5 before enabling any extra inference by default. Add EPUB and searchable PDF exports with Bengali fonts and validate the rendered pages.
+
+#### Review selected literary edits
+
+Use the pinned local Qwen3-1.7B checkpoint at revision `70d244cc86ccca08cf5af4e1e306ecf908b1ad5e` for literary suggestions. It uses the existing Transformers environment and runs on CPU. The model checks only the specified, current English passages. Each input includes the Bengali source, relevant approved entries from `translation-glossary.json` and at most one neighboring passage on each side. The address hints distinguish respectful আপনি, familiar তুমি and intimate or pointed তুই. The editor writes suggestions to the review queue for a reader to assess. [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B)
+
+```bash
+novel refine --book "$BOOK" --passage "$PASSAGE_ID"
+novel refinement-review --book "$BOOK" --proposal "$PROPOSAL_ID" --action accept
+.venv-translation-judge/bin/novel verify-translation --book "$BOOK" --scope changed
+```
+
+Repeat `--passage` to select several passages. Open `review/literary.html` to compare the original and proposed English. Acceptance writes the proposal as a saved override, keeps the original model output and records the rewriter's pinned identity for independent verification. Use `dismiss` or `undo` to record those decisions. An edit based on outdated English, Bengali, or neighboring context needs a fresh proposal.
+
+Use `--no-context` and `--no-glossary` to compare otherwise identical inputs. Run `novel refinement-benchmark --book "$BOOK" --reference data/literary-reference.json` to compare each saved candidate with the same original English draft. Create a private version-1 reference with a `passages` object keyed by passage ID. Each entry contains `original_sha256` from the proposal file and a `checks` list. A check specifies `category` as `glossary`, `register`, `fidelity`, or `fluency`, and includes `require_any`, `forbid_any`, or both. The phrase lists use case-insensitive matching. The report counts improvements, regressions and unevaluated passages by configuration. Pair those counts with review of the actual wording before deciding whether to use an edit.
+
+#### Export EPUB and searchable PDF
+
+```bash
+uv pip install --python .venv/bin/python -e '.[pdf]'
+novel export --book "$BOOK" --formats epub,pdf --title 'Book title'
+```
+
+The export writes `bengali.epub`, `english.epub`, `bengali.pdf` and `english.pdf` with chapter navigation or PDF bookmarks. The EPUB files embed the regular and bold Noto Serif Bengali fonts with their license. The default paths use Guppy's installed Noto fonts. On another host, `--bengali-font-dir` can point to a directory with `NotoSerifBengali-Regular.ttf`, `NotoSerifBengali-Bold.ttf` and `OFL.txt`. PDFs are reflowed reading editions. WeasyPrint shapes the text using Pango and installed fonts, and the Bengali text runs include logical Unicode for search and copy. [EPUB 3.3](https://www.w3.org/TR/epub-33/), [WeasyPrint 70.0](https://doc.courtbouillon.org/weasyprint/v70.0/api_reference.html)
+
+#### Guppy acceptance results
+
+- All 83 tests passed, including eight Stage 7 tests. Both two-chapter EPUBs passed EPUBCheck 5.3.0 with zero errors or warnings. Poppler confirmed the Bengali PDF's embedded Bengali font, chapter order and extractable conjuncts and vowel marks. Rendered PDF pages were inspected locally. [EPUBCheck 5.3.0](https://github.com/w3c/epubcheck/releases/tag/v5.3.0)
+- The real offline benchmark used six original synthetic passages and the same pinned IndicTrans2 200M baseline used in Stage 5. Its polite, familiar and pointed address examples met all four register phrase criteria. Prompt version 2 improved none of the 19 criteria and introduced one fidelity regression with glossary alone and two with added context.
+- Prompt version 3 was tested on the three glossary passages. The original drafts passed 4 of 12 criteria. The glossary-only run passed 6, improving three term criteria and regressing one fidelity criterion. With neighboring context it passed 4, improving two term criteria and regressing two fidelity criteria. One suggestion changed who wrote a letter and another copied neighboring text into the current passage. Literary editing remains opt-in and subject to explicit review. Accepting and undoing a real proposal on a synthetic copy restored the draft byte-for-byte.
 
 ## Original smoke-test passage
 

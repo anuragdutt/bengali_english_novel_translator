@@ -10,7 +10,7 @@ from pathlib import Path
 from .bilingual_state import bilingual_db, draft_rows
 from .book import BookError, read_manifest, text_hash
 from .layout import optional_json
-from .translate import _passages
+from .translate import _passages, saved_rewriters
 
 OPEN = {"open", "deferred", "stale", "pending_ocr", "needs_recheck"}
 
@@ -48,7 +48,7 @@ def _tables(db) -> set[str]:
     return {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} if db else set()
 
 
-def _project_drafts(sources: list[dict], rows: list[dict], overrides: dict) -> tuple[dict, list[dict], list[dict]]:
+def _project_drafts(sources: list[dict], rows: list[dict], overrides: dict, editors: dict) -> tuple[dict, list[dict], list[dict]]:
     by_id = defaultdict(list)
     for row in rows:
         by_id[row["id"]].append(row)
@@ -65,6 +65,8 @@ def _project_drafts(sources: list[dict], rows: list[dict], overrides: dict) -> t
             displayed[identifier] = {**(row or {}), **{key: source[key] for key in
                                    ("id", "page_ids", "source_spans", "paragraph_id", "role", "source_sha256")},
                                    "english": english, "override_source_sha256": source_hash, "status": status}
+            if identifier in editors:
+                displayed[identifier]["rewriter_provenance"] = editors[identifier]
             if row:
                 replacements[identifier] = displayed[identifier]
             elif not matches:
@@ -167,7 +169,8 @@ def load_export(root: Path) -> ExportState:
         overrides = {identifier: (source, english) for identifier, source, english in db.execute(
             "SELECT passage_id,source_sha256,english FROM translation_overrides"
         )} if "translation_overrides" in tables else {}
-        displayed, projected, extra = _project_drafts(sources, draft_rows(root), overrides)
+        displayed, projected, extra = _project_drafts(sources, draft_rows(root), overrides,
+                                                     saved_rewriters(db) if db else {})
         translation = _translation_coverage(root, db, tables, sources, projected, displayed)
     ocr, joins = _ocr_coverage(root, manifest, layouts)
     issues = {phase: _issues(root, name) for phase, name in

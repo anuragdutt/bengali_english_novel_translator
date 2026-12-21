@@ -9,12 +9,14 @@ from .book import BookError, read_json
 
 OCR_MODEL = ("Qwen/Qwen3-VL-4B-Instruct", "ebb281ec70b05090aa6165b016eac8ec08e71b17")
 TRANSLATION_JUDGE = ("google/gemma-4-E4B-it", "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c")
+LITERARY_EDITOR = ("Qwen/Qwen3-1.7B", "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e")
 TRANSLATORS = {
     "1b": ("ai4bharat/indictrans2-indic-en-1B", "ac3daf0ecd37be3b6957764a9179ab2b07fa9d6a"),
     "200m": ("ai4bharat/indictrans2-indic-en-dist-200M", "d66a2122ad6d28184f3dc3797b652bd80ae3f65f"),
 }
 KNOWN = {model.lower(): "indictrans2" for model, _ in TRANSLATORS.values()}
-KNOWN.update({OCR_MODEL[0].lower(): "qwen3-vl", TRANSLATION_JUDGE[0].lower(): "gemma4"})
+KNOWN.update({OCR_MODEL[0].lower(): "qwen3-vl", TRANSLATION_JUDGE[0].lower(): "gemma4",
+              LITERARY_EDITOR[0].lower(): "qwen3"})
 REPO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 COMMIT = re.compile(r"[a-f0-9]{40}")
 

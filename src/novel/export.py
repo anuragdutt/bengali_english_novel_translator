@@ -30,7 +30,8 @@ def _reading_text(state, language: str) -> str:
     return "\n\n".join(paragraphs) + ("\n" if paragraphs else "")
 
 
-def export_book(root: Path, formats: tuple[str, ...]) -> int:
+def export_book(root: Path, formats: tuple[str, ...], *, title: str | None = None,
+                font_directory: Path | None = None) -> int:
     output = root / "exports"
     if not output.resolve().is_relative_to(root):
         raise BookError("The exports directory must be inside the book work directory.")
@@ -46,12 +47,20 @@ def export_book(root: Path, formats: tuple[str, ...]) -> int:
             reader, layout = render_html(state, attention)
             # Publish the reader after its linked layout and manifest have been staged.
             files = {"review.html": reader, **files, "bengali-layout.html": layout}
-        if any((output / name).is_dir() for name in files):
+        editions = {f"{name}.{kind}": (language, kind) for kind in formats if kind in {"epub", "pdf"}
+                    for name, language in (("bengali", "bn"), ("english", "en"))}
+        if any((output / name).is_dir() for name in files.keys() | editions.keys()):
             raise BookError("An export filename is occupied by a directory.")
         with ExitStack() as stack:
             for name, content in files.items():
                 staging = stack.enter_context(staged_file(output / name))
                 staging.write_text(content, encoding="utf-8")
+            if editions:
+                from .ebook import write_ebook
+
+                for name, (language, kind) in editions.items():
+                    staging = stack.enter_context(staged_file(output / name))
+                    write_ebook(staging, state, language, title or root.name, kind, font_directory)
     print(f"Exported {len(state.passages)} passages to {output}.")
     print(f"{len(attention['passages'])} passages need attention. "
           f"{len(attention['issues']['ocr'])} unresolved OCR findings and "

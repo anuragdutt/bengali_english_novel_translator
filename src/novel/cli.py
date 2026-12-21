@@ -130,21 +130,40 @@ def _evaluate(args: argparse.Namespace) -> int:
 
 def _export_formats(value: str) -> tuple[str, ...]:
     formats = tuple(dict.fromkeys(part.strip() for part in value.split(",")))
-    if any(part not in {"txt", "html"} for part in formats):
-        raise argparse.ArgumentTypeError("expected a comma-separated list of txt and html")
+    if any(part not in {"txt", "html", "epub", "pdf"} for part in formats):
+        raise argparse.ArgumentTypeError("expected comma-separated txt, html, epub, or pdf formats")
     return formats
 
 
 def _export(args: argparse.Namespace) -> int:
     from .export import export_book
 
-    return export_book(args.book.resolve(), args.formats)
+    return export_book(args.book.resolve(), args.formats, title=args.title, font_directory=args.bengali_font_dir)
 
 
 def _status(args: argparse.Namespace) -> int:
     from .export import status
 
     return status(args.book.resolve())
+
+
+def _refine(args: argparse.Namespace) -> int:
+    from .literary import refine
+
+    return refine(args.book.resolve(), args.passage, use_context=not args.no_context,
+                  use_glossary=not args.no_glossary, max_new_tokens=args.max_new_tokens)
+
+
+def _refinement_review(args: argparse.Namespace) -> int:
+    from .literary import review_refinement
+
+    return review_refinement(args.book.resolve(), args.proposal, args.action)
+
+
+def _refinement_benchmark(args: argparse.Namespace) -> int:
+    from .literary_benchmark import benchmark_refinements
+
+    return benchmark_refinements(args.book.resolve(), args.reference.resolve())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -221,14 +240,30 @@ def main(argv: list[str] | None = None) -> int:
     evaluation.add_argument("--trust-reviewed-code", action="store_true", help="Allow the reviewed local IndicTrans2 checkpoint code.")
     evaluation.set_defaults(handler=_evaluate)
     export = commands.add_parser("export", help="Export Bengali and English manuscripts and offline review.")
-    export.add_argument("--formats", type=_export_formats, default=("txt", "html"), help="Comma-separated txt and html formats.")
+    export.add_argument("--formats", type=_export_formats, default=("txt", "html"), help="Comma-separated txt, html, epub, or pdf formats.")
+    export.add_argument("--title", help="Title for EPUB and PDF editions. Defaults to the book directory name.")
+    export.add_argument("--bengali-font-dir", type=Path, help="Directory containing Noto Serif Bengali fonts and OFL.txt for EPUB.")
     export.set_defaults(handler=_export)
     status = commands.add_parser("status", help="Summarize saved book and review progress.")
     status.set_defaults(handler=_status)
+    refinement = commands.add_parser("refine", help="Propose literary edits on explicitly selected passages.")
+    refinement.add_argument("--passage", action="append", required=True, help="Aligned passage ID. Repeat to select more passages.")
+    refinement.add_argument("--no-context", action="store_true", help="Omit neighboring passages for comparison.")
+    refinement.add_argument("--no-glossary", action="store_true", help="Omit approved glossary entries for comparison.")
+    refinement.add_argument("--max-new-tokens", type=_positive_int, default=192)
+    refinement.set_defaults(handler=_refine)
+    refinement_review = commands.add_parser("refinement-review", help="Apply, dismiss, or undo a saved literary proposal.")
+    refinement_review.add_argument("--proposal", required=True, help="Proposal ID from the local literary review.")
+    refinement_review.add_argument("--action", required=True, choices=("accept", "dismiss", "undo"))
+    refinement_review.set_defaults(handler=_refinement_review)
+    refinement_benchmark = commands.add_parser("refinement-benchmark", help="Compare saved literary proposals against their baselines.")
+    refinement_benchmark.add_argument("--reference", required=True, type=Path, help="Private hash-bound benchmark reference JSON.")
+    refinement_benchmark.set_defaults(handler=_refinement_benchmark)
     for command in (ingest, ocr):
         command.add_argument("--limit", type=_positive_int, help="Process only the first N pages.")
     for command in (ingest, ocr, align, review, verification, ocr_review, translation, override,
-                    bilingual, bilingual_review, evaluation, export, status):
+                    bilingual, bilingual_review, evaluation, export, status, refinement, refinement_review,
+                    refinement_benchmark):
         command.add_argument("--book", required=True, type=Path, help="Local book work directory.")
     args = parser.parse_args(argv)
     try:

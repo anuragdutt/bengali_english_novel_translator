@@ -20,6 +20,7 @@ translation = [
     "IndicTransToolkit==1.1.1",
 ]
 evaluation = ["RapidFuzz>=4.0.1,<5"]
+pdf = ["weasyprint==70.0"]
 ocr-judge = [
     "Pillow",
     "torch>=2.5,<3",

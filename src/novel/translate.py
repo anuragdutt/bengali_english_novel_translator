@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS translation_overrides (
     source_sha256 TEXT NOT NULL,
     english TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS translation_rewriters (
+    passage_id TEXT PRIMARY KEY,
+    provenance TEXT NOT NULL
+);
 """
 
 
@@ -79,6 +83,13 @@ def _save_result(db: sqlite3.Connection, key: str, result: dict) -> None:
 
 def _save_failure(db: sqlite3.Connection, key: str, reason: str) -> None:
     db.execute("INSERT OR REPLACE INTO translation_errors VALUES (?, ?)", (key, reason))
+
+
+def saved_rewriters(db: sqlite3.Connection) -> dict:
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='translation_rewriters'").fetchone():
+        return {}
+    return {identifier: json.loads(data) for identifier, data in
+            db.execute("SELECT passage_id, provenance FROM translation_rewriters")}
 
 
 def _ocr_review_state(root: Path) -> dict:
@@ -144,6 +155,7 @@ def _publish(root: Path, db: sqlite3.Connection, passages: list[dict], keys: dic
              overrides: dict, provenance: dict) -> Counter:
     counts = Counter()
     visual_review = _ocr_review_state(root)
+    editors = saved_rewriters(db)
     with staged_file(root / "translations.jsonl") as staging:
         with staging.open("w", encoding="utf-8") as stream:
             for passage in passages:
@@ -166,16 +178,21 @@ def _publish(root: Path, db: sqlite3.Connection, passages: list[dict], keys: dic
                           "error": failure[0] if failure and not override else None,
                           "ocr_review": [visual_review.get(page_id, {"page_id": page_id, "status": "not_run"})
                                          for page_id in passage["page_ids"]]}
+                if override and identifier in editors:
+                    output["rewriter_provenance"] = editors[identifier]
                 stream.write(json.dumps(output, ensure_ascii=False) + "\n")
     return counts
 
 
 def translate(root: Path, settings: ModelSettings, *, batch_size: int, trust_reviewed_code: bool) -> int:
+    from .bilingual_state import recover_decisions
+
     if settings.device == "cpu" and settings.precision != "float32":
         raise BookError("CPU translation requires float32 precision.")
     provenance = settings.provenance()
     configuration = json.dumps(provenance, sort_keys=True)
     with book_lock(root), _state(root) as db:
+        recover_decisions(root, db)
         passages = _passages(root)
         overrides = {identifier: (source, english) for identifier, source, english in
                      db.execute("SELECT passage_id, source_sha256, english FROM translation_overrides")}
@@ -213,6 +230,8 @@ def translate(root: Path, settings: ModelSettings, *, batch_size: int, trust_rev
 
 
 def override_translation(root: Path, identifier: str, source: Path) -> int:
+    from .bilingual_state import recover_decisions
+
     english = source.read_text(encoding="utf-8").strip()
     if not english:
         raise BookError("The English override file is empty.")
@@ -220,8 +239,10 @@ def override_translation(root: Path, identifier: str, source: Path) -> int:
         passage = next((record for record in _passages(root) if record["id"] == identifier), None)
         if passage is None:
             raise BookError("That passage ID is absent from the current alignment.")
-        with _state(root) as db, db:
-            db.execute("INSERT OR REPLACE INTO translation_overrides VALUES (?, ?, ?)",
-                       (identifier, passage["source_sha256"], english))
+        with _state(root) as db:
+            recover_decisions(root, db)
+            with db:
+                db.execute("INSERT OR REPLACE INTO translation_overrides VALUES (?, ?, ?)",
+                           (identifier, passage["source_sha256"], english))
     print("Manual translation saved. Rerun novel translate to refresh translations.jsonl.")
     return 0

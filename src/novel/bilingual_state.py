@@ -110,6 +110,8 @@ def record_decision(root: Path, db, issue_id: str, subject: str, action: str, de
 
 
 def recover_decisions(root: Path, db) -> None:
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bilingual_decisions'").fetchone():
+        return
     pending = db.execute("SELECT id, delta FROM bilingual_decisions WHERE applied = 0 ORDER BY id").fetchall()
     if not pending:
         return
@@ -133,6 +135,12 @@ def recover_decisions(root: Path, db) -> None:
             else:
                 db.execute("INSERT OR REPLACE INTO translation_overrides VALUES (?, ?, ?)",
                            (identifier, *delta["new_override"]))
+            editor = after.get("rewriter_provenance", after.get("rewriter"))
+            if delta["new_override"] is not None and editor:
+                db.execute("INSERT OR REPLACE INTO translation_rewriters VALUES (?, ?)",
+                           (identifier, json.dumps(editor, ensure_ascii=False)))
+            else:
+                db.execute("DELETE FROM translation_rewriters WHERE passage_id = ?", (identifier,))
             db.execute("UPDATE bilingual_decisions SET applied = 1 WHERE id = ?", (event_id,))
 
 

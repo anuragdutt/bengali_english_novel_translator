@@ -223,5 +223,5 @@ def test_status_before_alignment_and_unknown_format(tmp_path, capsys):
     assert _run(book, "status") == 0
     assert "Alignment has not run." in capsys.readouterr().out
     with pytest.raises(SystemExit) as error:
-        _run(book, "export", "--formats", "pdf")
+        _run(book, "export", "--formats", "mobi")
     assert error.value.code == 2
