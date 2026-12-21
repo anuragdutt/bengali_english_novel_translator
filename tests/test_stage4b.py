@@ -353,3 +353,20 @@ def test_neighbor_edit_invalidates_a_previously_proposed_replacement(tmp_path, s
     _write_lines(tmp_path / "translations.jsonl", rows)
     assert _decision(tmp_path, proposal, "accept") == 1
     assert _read_lines(tmp_path / "translations.jsonl")[0]["english"] == ENGLISH[0]
+
+
+def test_bilingual_worker_partitions_merge_without_serial_recheck(tmp_path, substitute, monkeypatch):
+    sources, _ = make_book(tmp_path)
+
+    def dispatch(target, arguments, *, device, count):
+        assert (device, count) == ("cuda", 2)
+        for index in range(count):
+            target(*arguments, index, count)
+
+    monkeypatch.setattr(verification, "run_gpu_workers", dispatch)
+    assert _run(tmp_path, "verify-translation", "--device", "cuda", "--workers", "2") == 0
+    report = read_json(tmp_path / "review/translation-status.json")
+    identifiers = [source["id"] for source in sources]
+    assert substitute == [identifiers[::2], identifiers[1::2]]
+    assert [row["id"] for row in report["passages"]] == identifiers
+    assert report["statistics"]["reused"] == len(sources)

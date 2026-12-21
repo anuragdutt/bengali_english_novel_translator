@@ -9,6 +9,7 @@ from .bilingual_evidence import structural_issue, validate_verdict
 from .bilingual_judge import BilingualJudge, BilingualSettings
 from .bilingual_state import bilingual_db, draft_rows, history, last_active, override, proposed_delta, record_decision, undo_delta
 from .book import BookError, book_lock, read_json
+from .gpu_workers import run_gpu_workers
 from .model_identity import configured_models, ensure_independent, resolve_identity
 from .ocr_evidence import digest, text_hash
 from .ocr_judge import JudgeError
@@ -238,8 +239,28 @@ def _report_settings(root: Path, judge) -> BilingualSettings:
         return BilingualSettings(judge)
 
 
+def _cached_checks(db) -> dict:
+    return {identifier: (signature, json.loads(data)) for identifier, signature, data in
+            db.execute("SELECT passage_id,signature,data FROM bilingual_checks")}
+
+
+def _reusable(prior, plan: CheckPlan, scope: str, cache_only: bool) -> bool:
+    return bool(prior and prior[0] == plan.signature and
+                (cache_only or scope == "changed" and prior[1]["status"] != "unverified"))
+
+
+def _bilingual_worker(root, settings, ocr, scope, batch_size, index, workers):
+    with bilingual_db(root) as db:
+        plans, _ = _plans(root, db, _passages(root), draft_rows(root), settings, ocr)
+        previous = _cached_checks(db)
+        pending = [plan for position, plan in enumerate(plans) if position % workers == index and not plan.reason
+                   and not _reusable(previous.get(plan.source["id"]), plan, scope, False)]
+        if _run_pending(db, pending, settings, batch_size, {}):
+            raise KeyboardInterrupt
+
+
 def verify_translation(root: Path, *, scope: str = "changed", device: str = "cpu", max_new_tokens: int = 256,
-                       batch_size: int = 4, refresh_only: bool = False) -> int:
+                       batch_size: int = 4, refresh_only: bool = False, workers: int = 1) -> int:
     from .bilingual_review import publish_review
 
     _, ocr, judge = configured_models(root)
@@ -247,9 +268,11 @@ def verify_translation(root: Path, *, scope: str = "changed", device: str = "cpu
     with book_lock(root), bilingual_db(root) as db:
         if refresh_only:
             settings = _report_settings(root, judge)
+        elif workers > 1:
+            run_gpu_workers(_bilingual_worker, (root, settings, ocr, scope, batch_size), device=device, count=workers)
+        cache_only = refresh_only or workers > 1
         plans, extras = _plans(root, db, _passages(root), draft_rows(root), settings, ocr)
-        previous = {identifier: (signature, json.loads(data)) for identifier, signature, data in
-                    db.execute("SELECT passage_id,signature,data FROM bilingual_checks")}
+        previous = _cached_checks(db)
         pending, results = [], {}
         reused = 0
         for plan in plans:
@@ -258,14 +281,14 @@ def verify_translation(root: Path, *, scope: str = "changed", device: str = "cpu
             plan.stale = bool(prior and prior[0] != plan.signature or plan.reason in {"stale_bengali_source", "manual_override_draft_is_stale"})
             if plan.reason:
                 results[identifier] = _unverified(plan, plan.reason)
-            elif prior and prior[0] == plan.signature and (refresh_only or scope == "changed" and prior[1]["status"] != "unverified"):
+            elif _reusable(prior, plan, scope, cache_only):
                 results[identifier] = prior[1]
                 reused += 1
-            elif refresh_only:
+            elif cache_only:
                 results[identifier] = _unverified(plan, "recheck_required")
             else:
                 pending.append(plan)
-        interrupted = False if refresh_only else _run_pending(db, pending, settings, batch_size, results)
+        interrupted = False if cache_only else _run_pending(db, pending, settings, batch_size, results)
         for plan in pending:
             results.setdefault(plan.source["id"], _unverified(plan, "interrupted"))
         warnings = _ocr_review_state(root)

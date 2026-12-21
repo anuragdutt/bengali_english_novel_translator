@@ -331,3 +331,20 @@ def test_rejects_unstructured_and_wrong_page_output(tmp_path):
     with pytest.raises(JudgeError, match="unknown_visual_page"):
         validate_comparison({"verdict": "flag", "findings": [_issue("spelling", location)]},
                             [View("page", photo, (0, 0, 100, 100))], [{"layout": []}], {})
+
+
+def test_ocr_worker_partitions_keep_cross_worker_join_and_merge_once(tmp_path, substitute, monkeypatch):
+    make_fixture(tmp_path)
+
+    def dispatch(target, arguments, *, device, count):
+        assert (device, count) == ("cuda", 2)
+        for index in range(count):
+            target(*arguments, index, count)
+
+    monkeypatch.setattr(ocr_verification, "run_gpu_workers", dispatch)
+    assert cli.main(["verify-ocr", "--book", str(tmp_path), "--device", "cuda", "--workers", "2"]) == 1
+    report = read_json(tmp_path / "review/ocr-status.json")
+    assert [row["status"] for row in report["pages"]] == ["flagged", "flagged", "verified", "unverified"]
+    assert report["joins"][0]["status"] == "flagged"
+    assert report["statistics"]["cached_checks"] == 5
+    assert sum(kind == "compare" for kind, _ in substitute) == 5

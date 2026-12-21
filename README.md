@@ -72,6 +72,18 @@ novel status --book "$BOOK"
 
 Also accept a folder of numbered scans or a UTF-8 text file. For text input, skip OCR and use form feeds as optional page breaks. A user should be able to repeat any interrupted command safely.
 
+#### Run the judges on assigned GPUs
+
+Use `--device cuda --workers N` with either verification command when the book needs more throughput. Each worker loads the same pinned model onto one visible GPU and checks a separate subset of the book. OCR workers can still read neighboring scans for join checks. Translation workers use the original adjacent passages for context. The coordinator publishes one ordered review from the committed checks. A changed run reuses completed checks and retries unverified ones.
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 novel verify-ocr --book "$BOOK" --device cuda --workers 2
+CUDA_VISIBLE_DEVICES=0,1 .venv-translation-judge/bin/novel verify-translation \
+  --book "$BOOK" --device cuda --workers 2 --batch-size 8
+```
+
+Guppy's four RTX A6000s passed CUDA and bfloat16 tensor checks with PyTorch 2.6.0 and CUDA 12.4 in isolated project environments. Each judge fits on one A6000, so independent workers can process checks on different cards. [PyTorch CUDA 12.4 wheels](https://pytorch.org/get-started/previous-versions/)
+
 ### Book layout
 
 | Path relative to the book directory | Purpose |

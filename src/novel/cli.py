@@ -72,7 +72,7 @@ def _verify_ocr(args: argparse.Namespace) -> int:
         raise BookError("Pillow is required for visual OCR verification. Install the ocr-judge extra.") from None
 
     settings = JudgeSettings(args.device, args.max_new_tokens)
-    return verify_ocr(args.book.resolve(), settings, scope=args.scope, tile_size=args.tile_size)
+    return verify_ocr(args.book.resolve(), settings, scope=args.scope, tile_size=args.tile_size, workers=args.workers)
 
 
 def _ocr_review(args: argparse.Namespace) -> int:
@@ -104,7 +104,7 @@ def _verify_translation(args: argparse.Namespace) -> int:
     from .translation_verification import verify_translation
 
     return verify_translation(args.book.resolve(), scope=args.scope, device=args.device,
-                              max_new_tokens=args.max_new_tokens, batch_size=args.batch_size)
+                              max_new_tokens=args.max_new_tokens, batch_size=args.batch_size, workers=args.workers)
 
 
 def _translation_review(args: argparse.Namespace) -> int:
@@ -193,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
     verification = commands.add_parser("verify-ocr", help="Compare Bengali corrections against raw scan pixels.")
     verification.add_argument("--scope", choices=("all", "changed"), default="changed")
     verification.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    verification.add_argument("--workers", type=_positive_int, default=1, help="Independent workers on visible CUDA devices.")
     verification.add_argument("--tile-size", type=_positive_int, default=1024, help="Maximum crop side in pixels.")
     verification.add_argument("--max-new-tokens", type=_positive_int, default=1024)
     verification.set_defaults(handler=_verify_ocr)
@@ -218,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     bilingual = commands.add_parser("verify-translation", help="Check the English draft against corrected Bengali.")
     bilingual.add_argument("--scope", choices=("all", "changed"), default="changed")
     bilingual.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    bilingual.add_argument("--workers", type=_positive_int, default=1, help="Independent workers on visible CUDA devices.")
     bilingual.add_argument("--batch-size", type=_positive_int, default=4)
     bilingual.add_argument("--max-new-tokens", type=_positive_int, default=256)
     bilingual.set_defaults(handler=_verify_translation)

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .align import _read_segments
 from .book import BookError, book_lock, read_manifest
+from .gpu_workers import run_gpu_workers
 from .layout import comparison_text, optional_json
 from .model_identity import configured_models
 from .ocr_evidence import (Photo, agreement_signals, digest, join_views, save_highlight, text_hash,
@@ -190,9 +191,13 @@ class VerificationRun:
         row = self.db.execute("SELECT signature, data FROM ocr_visual_checks WHERE unit = ?", (unit,)).fetchone()
         previous = json.loads(row[1]) if row else None
         cached = previous if row and row[0] == signature else None
-        if self.scope == "changed" and cached and cached["status"] != "unverified":
+        if cached and (self.scope == "cached" or self.scope == "changed" and cached["status"] != "unverified"):
             result = cached
             self.counts["cached_checks"] += 1
+        elif self.scope == "cached":
+            result = _unverified("missing_current_worker_result")
+            if previous:
+                result["findings"] = [{**issue, "evidence_stale": True} for issue in previous["findings"]]
         else:
             if self.backend is None and self.load_error is None:
                 try:
@@ -225,11 +230,14 @@ class VerificationRun:
         return self._remember(unit, result)
 
 
-def _scan_report(root: Path, manifest: dict, run: VerificationRun, tile_size: int) -> dict:
+def _scan_report(root: Path, manifest: dict, run: VerificationRun, tile_size: int,
+                 selected: set[str] | None = None) -> dict:
     photos = {}
     summary = []
     joins = []
-    for page in manifest["pages"]:
+    pages = {page["id"]: page for page in manifest["pages"]}
+    active = [page for page in pages.values() if selected is None or page["id"] in selected]
+    for page in active:
         page_id = page["id"]
         row = {"page_id": page_id, "scan_index": page["scan_index"]}
         if manifest["kind"] == "text":
@@ -254,7 +262,7 @@ def _scan_report(root: Path, manifest: dict, run: VerificationRun, tile_size: in
         status = "unverified" if "unverified" in results else "flagged" if "flagged" in results else "verified"
         reasons = sorted({check["reason"] for check in checks if check["reason"]})
         summary.append({**row, "status": status, "reason": ", ".join(reasons) or None, "checks": checks})
-    for page in manifest["pages"]:
+    for page in active:
         target = page["id"]
         layout = run.layouts.get(target, {})
         confirmed = layout.get("continues_from")
@@ -263,6 +271,11 @@ def _scan_report(root: Path, manifest: dict, run: VerificationRun, tile_size: in
         if not start:
             continue
         row = {"pages": [start, target], "type": "explicit" if confirmed else "possible"}
+        if selected is not None and start not in selected and start in run.layouts:
+            try:
+                photos[start] = Photo.from_page(root, run.layouts[start], pages[start], manifest["kind"])
+            except JudgeError:
+                pass
         if start not in photos or target not in photos:
             joins.append({**row, "status": "unverified", "reason": "join_scan_unavailable"})
             continue
@@ -272,30 +285,49 @@ def _scan_report(root: Path, manifest: dict, run: VerificationRun, tile_size: in
             "statistics": dict(run.counts)}
 
 
-def verify_ocr(root: Path, settings: JudgeSettings, *, scope: str, tile_size: int) -> int:
+def _scan_inputs(root: Path, manifest: dict) -> tuple[dict, dict, dict]:
+    segments = defaultdict(list)
+    align_exists = (root / "segments.jsonl").is_file()
+    if align_exists:
+        for passage in _read_segments(root / "segments.jsonl"):
+            for page_id in passage["page_ids"]:
+                segments[page_id].append(passage)
+    layouts, errors = {}, {}
+    if manifest["kind"] != "text":
+        for page in manifest["pages"]:
+            try:
+                if not align_exists:
+                    raise JudgeError("alignment_missing")
+                layouts[page["id"]] = _layout(root, page)
+            except BookError as error:
+                errors[page["id"]] = str(error)
+    return segments, layouts, errors
+
+
+def _ocr_worker(root, settings, scope, tile_size, index, workers):
+    manifest = read_manifest(root)
+    pages = manifest["pages"]
+    selected = {page["id"] for position, page in enumerate(pages) if position % workers == index}
+    segments, layouts, errors = _scan_inputs(root, manifest)
+    with review_database(root) as db:
+        run = VerificationRun(db, settings, scope, segments, layouts, errors, pages)
+        _scan_report(root, manifest, run, tile_size, selected)
+    if run.interrupted:
+        raise KeyboardInterrupt
+
+
+def verify_ocr(root: Path, settings: JudgeSettings, *, scope: str, tile_size: int, workers: int = 1) -> int:
     if tile_size < 128:
         raise BookError("OCR judge tile size must be at least 128 pixels.")
     _, identity, _ = configured_models(root)
     settings = replace(settings, model_id=identity.model_id, revision=identity.revision)
     with book_lock(root), review_database(root) as db:
         manifest = read_manifest(root)
-        pages = manifest["pages"]
-        segments = defaultdict(list)
-        align_exists = (root / "segments.jsonl").is_file()
-        if align_exists:
-            for passage in _read_segments(root / "segments.jsonl"):
-                for page_id in passage["page_ids"]:
-                    segments[page_id].append(passage)
-        layouts, errors = {}, {}
-        if manifest["kind"] != "text":
-            for page in pages:
-                try:
-                    if not align_exists:
-                        raise JudgeError("alignment_missing")
-                    layouts[page["id"]] = _layout(root, page)
-                except BookError as error:
-                    errors[page["id"]] = str(error)
-        run = VerificationRun(db, settings, scope, segments, layouts, errors, pages)
+        if workers > 1:
+            run_gpu_workers(_ocr_worker, (root, settings, scope, tile_size), device=settings.device, count=workers)
+            scope = "cached"
+        segments, layouts, errors = _scan_inputs(root, manifest)
+        run = VerificationRun(db, settings, scope, segments, layouts, errors, manifest["pages"])
         report = _scan_report(root, manifest, run, tile_size)
         with db:
             db.executemany("INSERT OR REPLACE INTO ocr_visual_findings VALUES (?, ?, ?)",
