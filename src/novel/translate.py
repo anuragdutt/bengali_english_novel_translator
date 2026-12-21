@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .book import BookError, book_lock, read_json, read_manifest, staged_file, text_hash
+from .gpu_workers import run_gpu_workers
 from .translation_model import BatchMemoryError, ModelSettings, PassageError, load_backend, normalize
 
 SCHEMA = """
@@ -184,7 +185,15 @@ def _publish(root: Path, db: sqlite3.Connection, passages: list[dict], keys: dic
     return counts
 
 
-def translate(root: Path, settings: ModelSettings, *, batch_size: int, trust_reviewed_code: bool) -> int:
+def _translation_worker(root, settings, jobs, batch_size, trust_reviewed_code, index, workers):
+    pending = dict(jobs[index::workers])
+    if pending:
+        backend = load_backend(settings, trust_reviewed_code=trust_reviewed_code)
+        with _state(root) as db:
+            _generate_pending(db, backend, pending, batch_size)
+
+
+def translate(root: Path, settings: ModelSettings, *, batch_size: int, trust_reviewed_code: bool, workers: int = 1) -> int:
     from .bilingual_state import recover_decisions
 
     if settings.device == "cpu" and settings.precision != "float32":
@@ -213,13 +222,17 @@ def translate(root: Path, settings: ModelSettings, *, batch_size: int, trust_rev
         generated = 0
         interrupted = False
         if pending:
-            backend = load_backend(settings, trust_reviewed_code=trust_reviewed_code)
             try:
-                generated = _generate_pending(db, backend, pending, batch_size)
+                if workers > 1:
+                    run_gpu_workers(_translation_worker, (root, settings, list(pending.items()), batch_size,
+                                                            trust_reviewed_code), device=settings.device, count=workers)
+                else:
+                    backend = load_backend(settings, trust_reviewed_code=trust_reviewed_code)
+                    _generate_pending(db, backend, pending, batch_size)
             except KeyboardInterrupt:
                 interrupted = True
-                generated = sum(db.execute("SELECT 1 FROM translation_cache WHERE cache_key = ?", (key,)).fetchone() is not None
-                                for key in pending)
+            generated = sum(db.execute("SELECT 1 FROM translation_cache WHERE cache_key = ?", (key,)).fetchone() is not None
+                            for key in pending)
         counts = _publish(root, db, passages, keys, overrides, provenance)
     summary = ", ".join(f"{count} {name.replace('_', ' ')}" for name, count in sorted(counts.items())) or "no passages"
     print(f"Translation: {generated} generated, {len(hits)} cached; {summary}.")

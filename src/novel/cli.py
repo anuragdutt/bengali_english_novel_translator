@@ -91,7 +91,7 @@ def _translate(args: argparse.Namespace) -> int:
     settings = ModelSettings(args.model, args.device, args.precision, args.beams, args.max_new_tokens)
     configured_models(args.book.resolve(), args.model)
     return translate(args.book.resolve(), settings, batch_size=args.batch_size,
-                     trust_reviewed_code=args.trust_reviewed_code)
+                     trust_reviewed_code=args.trust_reviewed_code, workers=args.workers)
 
 
 def _override_translation(args: argparse.Namespace) -> int:
@@ -205,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     translation = commands.add_parser("translate", help="Run or resume local Bengali-to-English translation.")
     translation.add_argument("--model", choices=("1b", "200m"), default="1b")
     translation.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    translation.add_argument("--workers", type=_positive_int, default=1, help="Independent workers on visible CUDA devices.")
     translation.add_argument("--precision", choices=("float32", "float16", "bfloat16"), default="float32")
     translation.add_argument("--batch-size", type=_positive_int, default=8)
     translation.add_argument("--beams", type=_positive_int, default=5)

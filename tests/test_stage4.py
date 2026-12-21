@@ -220,3 +220,25 @@ def test_inference_uses_the_same_entity_queue_and_identifies_eos():
     first, second = backend._generate(["মীরা এল।", "রীনা দৌড়াল।"])
     assert first.generated_tokens == 2 and not first.capped
     assert second.generated_tokens == 3 and second.capped
+
+
+def test_gpu_workers_partition_unique_translation_inputs_once(tmp_path, monkeypatch):
+    _case(tmp_path, "মীরা এল। মীরা এল। সে হাসল। সে দৌড়াল।")
+    attempts = []
+
+    def generate(inputs, size):
+        attempts.append([text for text, _ in inputs])
+        return [_result() for _ in inputs]
+
+    def dispatch(target, arguments, *, device, count):
+        assert (device, count) == ("cuda", 2)
+        for index in range(count):
+            target(*arguments, index, count)
+
+    monkeypatch.setattr(translate, "load_backend", lambda *args, **kwargs: SimpleNamespace(translate=generate))
+    monkeypatch.setattr(translate, "run_gpu_workers", dispatch)
+    assert _translate(tmp_path, "--device", "cuda", "--workers", "2") == 0
+    assert attempts == [["মীরা এল।", "সে দৌড়াল।"], ["সে হাসল।"]]
+    assert [row["status"] for row in _records(tmp_path)] == ["translated"] * 4
+    assert _translate(tmp_path, "--device", "cuda", "--workers", "2") == 0
+    assert len(attempts) == 2

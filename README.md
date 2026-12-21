@@ -74,10 +74,11 @@ Also accept a folder of numbered scans or a UTF-8 text file. For text input, ski
 
 #### Run the judges on assigned GPUs
 
-Use `--device cuda --workers N` with either verification command when the book needs more throughput. Each worker loads the same pinned model onto one visible GPU and checks a separate subset of the book. OCR workers can still read neighboring scans for join checks. Translation workers use the original adjacent passages for context. The coordinator publishes one ordered review from the committed checks. A changed run reuses completed checks and retries unverified ones.
+Use `--device cuda --workers N` with translation or either verification command when the book needs more throughput. Each worker loads the same pinned model onto one visible GPU and processes a separate subset of the book. OCR review workers can still read neighboring scans for join checks. Bilingual review workers use the original adjacent passages for context. The coordinator publishes one ordered draft or review from the committed results. A changed verification run reuses completed checks and retries unverified ones.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1 novel verify-ocr --book "$BOOK" --device cuda --workers 2
+CUDA_VISIBLE_DEVICES=0,1 novel translate --book "$BOOK" --device cuda --workers 2 --model 200m --trust-reviewed-code
 CUDA_VISIBLE_DEVICES=0,1 .venv-translation-judge/bin/novel verify-translation \
   --book "$BOOK" --device cuda --workers 2 --batch-size 8
 ```
