@@ -2,7 +2,7 @@
 
 Turn a scanned Bengali novel into an editable Bengali transcription and an English translation. A reader should be able to check any English passage against its Bengali source and the original page, correct a mistake and resume without processing the whole book again.
 
-**Status — The pipeline runs through Stage 5 evaluation on Guppy.** The benchmark works on annotated samples. Representative book measurements require a verified reference, and the 1B comparison requires access to its checkpoint. Export is planned.
+**Status — The pipeline runs through Stage 6 export on Guppy.** Stage 5 can evaluate annotated samples. Representative book measurements require a verified reference, and the 1B comparison requires access to its checkpoint.
 
 ## Start on Guppy
 
@@ -94,8 +94,9 @@ Also accept a folder of numbered scans or a UTF-8 text file. For text input, ski
 | `models.json` and `translation-glossary.json` | Optional pinned judge checkpoints and approved Bengali-to-English terms |
 | `segments.jsonl` | Ordered passages with page IDs, source spans and paragraph boundaries |
 | `translations.jsonl` | Ordered English draft with passage IDs, source spans, model provenance and per-passage status |
+| `english-emphasis.json` | Optional saved English emphasis ranges keyed by passage ID and English text hash |
 | `state.sqlite` | Stage status, errors, cached translations and manual overrides |
-| `exports/` | Bengali and English books, bilingual HTML and review report |
+| `exports/` | Bengali and English text, layout-preserving Bengali text and HTML, bilingual review, and unresolved passage report |
 
 Preserve original scans and raw OCR. Never silently replace corrected files. Write derived files atomically. Track each passage separately even when its text repeats. Cache by normalized text, source and target language, model revision, preprocessing version and decoding settings. Include relevant glossary and context hashes when those features are enabled. A changed source should flag its manual translation for review while retaining the original edit.
 
@@ -110,7 +111,7 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 | 4 | Local translation | Complete on Guppy with the real 200M checkpoint and 36 passing tests. An unchanged run reused three translations, and a one-sentence edit regenerated one. The 1B checkpoint still requires access. |
 | 4B | Independent Bengali-to-English verification and correction review | Complete on Guppy. 61 tests passed. Offline Gemma and structural checks surfaced all six seeded defects across eight synthetic passages. See the findings and limitations below. |
 | 5 | Quality and resource evaluation | Implemented on Guppy with 67 passing tests and offline synthetic benchmarks. Representative book results and the 1B comparison are pending. |
-| 6 | Bilingual review and export | Planned |
+| 6 | Bilingual review and export | Complete on Guppy. 75 tests and an offline Firefox review check passed. |
 | 7 | Optional literary refinement and ebook output | Planned |
 
 ### Stage 1 — Environment and CLI
@@ -412,6 +413,25 @@ The output directory holds `evaluation.json` with aggregate measurements, `draft
 - Include both review queues in the report. Track unresolved OCR and translation issues separately and recheck any edited English before marking it verified.
 - Support manual English corrections, stale flags and re-export without inference. Display pending or failed segments explicitly.
 - **Pass when** both manuscripts preserve chapter order, repeated dialogue survives, manual overrides survive regeneration and the reader works offline.
+
+#### Export and review
+
+Run alignment after Bengali edits to update the source links, then export from the saved book. The command reads the current book without loading an OCR, translation, or review model.
+
+```bash
+novel export --book "$BOOK" --formats txt,html
+novel status --book "$BOOK"
+```
+
+Open `exports/review.html` for the Bengali and English reading text, passage-level verification status, and separate OCR and translation queues. Expand a paragraph's source links to reach the corresponding lines in `bengali-layout.html`. Keep the exports with their book directory so the relative scan links remain available. The scan overlay uses the image with the same rotation and deskew as the OCR coordinates. Each positioned line uses its measured left edge and line box. Lines with no scan position follow the fixed page in reading order. `bengali-layout.txt` keeps the editable line breaks and separates scans with form feeds.
+
+`unresolved.json` records pending, failed, capped or stale drafts, OCR and translation verification coverage, and unresolved findings. `--formats txt` writes the two manuscripts and the Bengali layout text. `--formats html` writes both offline HTML views. Both selections refresh the unresolved report. File replacements are atomic and rerunning export refreshes the selected outputs after interruption.
+
+Use `novel override-translation` to save a whole-passage English correction. The next export uses the saved edit immediately. The export marks outdated verdicts for recheck, including verdicts affected by nearby edits. To verify a whole-passage override, refresh the draft with `novel translate` before rerunning `novel verify-translation`. Exact-span changes saved through `novel translation-review` already update the live draft.
+
+Bengali HTML uses the saved emphasis spans where they still match the corrected line. English inherits styles that cover the entire Bengali passage. For emphasis on part of the English passage, add an entry to `english-emphasis.json` keyed by passage ID with the `english_sha256` of the current English text and a `ranges` array. Each range has half-open character offsets `start` and `end` and a `bold` or `italic` flag. Ranges with an outdated English hash are skipped. The layout uses locally installed Bengali fonts and scan coordinates, with the scan available as the reference for original typography.
+
+All 75 tests passed on Guppy, including eight Stage 6 tests for chapter order, repeated dialogue, verse, review queues, stale edits and interrupted export. A headless Firefox check loaded the scan offline, toggled the overlay, selected Bengali text and confirmed that a cross-page link landed on the correct physical line after the reader reflowed to one column.
 
 ### Stage 7 — Optional improvements
 

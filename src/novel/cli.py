@@ -128,6 +128,25 @@ def _evaluate(args: argparse.Namespace) -> int:
         return 130
 
 
+def _export_formats(value: str) -> tuple[str, ...]:
+    formats = tuple(dict.fromkeys(part.strip() for part in value.split(",")))
+    if any(part not in {"txt", "html"} for part in formats):
+        raise argparse.ArgumentTypeError("expected a comma-separated list of txt and html")
+    return formats
+
+
+def _export(args: argparse.Namespace) -> int:
+    from .export import export_book
+
+    return export_book(args.book.resolve(), args.formats)
+
+
+def _status(args: argparse.Namespace) -> int:
+    from .export import status
+
+    return status(args.book.resolve())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="novel", description="Bengali OCR and English translation pipeline."
@@ -201,9 +220,15 @@ def main(argv: list[str] | None = None) -> int:
     evaluation.add_argument("--measure-ocr", action="store_true", help="Time fresh OCR on the sample without changing its saved OCR.")
     evaluation.add_argument("--trust-reviewed-code", action="store_true", help="Allow the reviewed local IndicTrans2 checkpoint code.")
     evaluation.set_defaults(handler=_evaluate)
+    export = commands.add_parser("export", help="Export Bengali and English manuscripts and offline review.")
+    export.add_argument("--formats", type=_export_formats, default=("txt", "html"), help="Comma-separated txt and html formats.")
+    export.set_defaults(handler=_export)
+    status = commands.add_parser("status", help="Summarize saved book and review progress.")
+    status.set_defaults(handler=_status)
     for command in (ingest, ocr):
         command.add_argument("--limit", type=_positive_int, help="Process only the first N pages.")
-    for command in (ingest, ocr, align, review, verification, ocr_review, translation, override, bilingual, bilingual_review, evaluation):
+    for command in (ingest, ocr, align, review, verification, ocr_review, translation, override,
+                    bilingual, bilingual_review, evaluation, export, status):
         command.add_argument("--book", required=True, type=Path, help="Local book work directory.")
     args = parser.parse_args(argv)
     try:

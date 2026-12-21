@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw
 
 from .book import digest as digest
 from .book import staged_file, text_hash as text_hash
-from .geometry import map_box, orientation_to_source
+from .geometry import inverse, map_box, orientation_to_source
 from .layout import comparison_text
 from .ocr_judge import JudgeError
 
@@ -27,13 +27,6 @@ ORIENT = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: 
 
 def _overlaps(a, b) -> bool:
     return max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
-
-
-def _inverse(matrix):
-    a, b, c, d, e, f = matrix
-    determinant = a * e - b * d
-    return (e / determinant, -b / determinant, (b * f - e * c) / determinant,
-            -d / determinant, a / determinant, (d * c - a * f) / determinant)
 
 
 @dataclass
@@ -81,7 +74,7 @@ class Photo:
         return map_box(box, orientation_to_source(self.orientation, *self.source_size), self.source_size)
 
     def from_source(self, box):
-        return map_box(box, _inverse(orientation_to_source(self.orientation, *self.source_size)), self.size)
+        return map_box(box, inverse(orientation_to_source(self.orientation, *self.source_size)), self.size)
 
 
 @dataclass(frozen=True)

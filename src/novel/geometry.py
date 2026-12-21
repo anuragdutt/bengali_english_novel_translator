@@ -14,6 +14,13 @@ def compose(outer: Matrix, inner: Matrix) -> Matrix:
             d * g + e * j, d * h + e * k, d * i + e * l + f)
 
 
+def inverse(matrix: Matrix) -> Matrix:
+    a, b, c, d, e, f = matrix
+    determinant = a * e - b * d
+    return (e / determinant, -b / determinant, (b * f - e * c) / determinant,
+            -d / determinant, a / determinant, (d * c - a * f) / determinant)
+
+
 def orientation_to_source(orientation: int, width: int, height: int) -> Matrix:
     """Map oriented edge coordinates to the original, unrotated raster."""
     return {
