@@ -77,13 +77,14 @@ Also accept a folder of numbered scans or a UTF-8 text file. For text input, ski
 Use `--device cuda --workers N` with translation or either verification command when the book needs more throughput. Each worker loads the same pinned model onto one visible GPU and processes a separate subset of the book. OCR review workers can still read neighboring scans for join checks. Bilingual review workers use the original adjacent passages for context. The coordinator publishes one ordered draft or review from the committed results. A changed verification run reuses completed checks and retries unverified ones. If the independent visual reading exceeds its output budget, the scan stays unverified and the report can still retain findings from the direct image comparison.
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1 novel verify-ocr --book "$BOOK" --device cuda --workers 2
+CUDA_VISIBLE_DEVICES=0,1 novel verify-ocr --book "$BOOK" --device cuda --workers 2 \
+  --batch-size 4 --max-reading-tokens 4096 --max-new-tokens 1536
 CUDA_VISIBLE_DEVICES=0,1 novel translate --book "$BOOK" --device cuda --workers 2 --model 200m --trust-reviewed-code
 CUDA_VISIBLE_DEVICES=0,1 .venv-translation-judge/bin/novel verify-translation \
   --book "$BOOK" --device cuda --workers 2 --batch-size 8
 ```
 
-Guppy's four RTX A6000s passed CUDA and bfloat16 tensor checks with PyTorch 2.6.0 and CUDA 12.4 in isolated project environments. Each judge fits on one A6000, so independent workers can process checks on different cards. [PyTorch CUDA 12.4 wheels](https://pytorch.org/get-started/previous-versions/)
+Visual `--batch-size` controls concurrent requests within each worker. Giving independent readings a separate token allowance lets dense pages return more lines while keeping comparison responses bounded. Guppy's four RTX A6000s passed CUDA and bfloat16 tensor checks with PyTorch 2.6.0 and CUDA 12.4 in isolated project environments. Each judge fits on one A6000, so independent workers can process checks on different cards. [PyTorch CUDA 12.4 wheels](https://pytorch.org/get-started/previous-versions/)
 
 ### Book layout
 

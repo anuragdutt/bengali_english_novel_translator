@@ -33,6 +33,7 @@ class JudgeSettings:
     max_new_tokens: int = 1024
     model_id: str = MODEL_ID
     revision: str = REVISION
+    max_reading_tokens: int | None = None
 
     def provenance(self) -> dict:
         dependencies = {}
@@ -41,12 +42,15 @@ class JudgeSettings:
                 dependencies[package] = version(package)
             except PackageNotFoundError:
                 dependencies[package] = None
-        return {"model_id": self.model_id, "family": "qwen3_vl", "revision": self.revision,
+        info = {"model_id": self.model_id, "family": "qwen3_vl", "revision": self.revision,
                 "license": "Apache-2.0" if self.model_id == MODEL_ID else None,
                 "prompt_version": PROMPT_VERSION, "comparison_prompt_version": COMPARISON_PROMPT_VERSION,
                 "device": self.device,
                 "precision": "float32" if self.device == "cpu" else "float16",
                 "max_new_tokens": self.max_new_tokens, "dependencies": dependencies}
+        if self.max_reading_tokens is not None:
+            info["max_reading_tokens"] = self.max_reading_tokens
+        return info
 
 
 def parse_response(text: str) -> dict:
@@ -79,6 +83,7 @@ class VisualJudge:
         precision = torch.float32 if settings.device == "cpu" else torch.float16
         try:
             self.processor = AutoProcessor.from_pretrained(settings.model_id, **options, trust_remote_code=False)
+            self.processor.tokenizer.padding_side = "left"
             self.model = Qwen3VLForConditionalGeneration.from_pretrained(
                 settings.model_id, **options, use_safetensors=True, dtype=precision, attn_implementation="sdpa",
             ).to(settings.device).eval()
@@ -86,43 +91,66 @@ class VisualJudge:
             raise JudgeError(f"cannot_load_pinned_qwen_{type(error).__name__}") from None
 
     def _generate(self, images: list, prompt: str) -> dict:
-        content = [{"type": "image"} for _ in images] + [{"type": "text", "text": prompt}]
-        messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
+        result, = self.generate_batch([(images, prompt)])
+        if isinstance(result, JudgeError):
+            raise result
+        return result
+
+    def generate_batch(self, requests: list[tuple[list, str]]) -> list[dict | JudgeError]:
         try:
-            rendered = self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-            inputs = self.processor(text=[rendered], images=images, return_tensors="pt").to(
+            rendered, images = [], []
+            limits = []
+            for request_images, prompt in requests:
+                content = [{"type": "image"} for _ in request_images] + [{"type": "text", "text": prompt}]
+                messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
+                rendered.append(self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True))
+                images.extend(request_images)
+                budget = self.settings.max_reading_tokens if prompt == READ_PROMPT else None
+                limits.append(budget or self.settings.max_new_tokens)
+            inputs = self.processor(text=rendered, images=images, padding=True, return_tensors="pt").to(
                 self.settings.device, self.model.dtype)
             prompt_length = inputs.input_ids.shape[-1]
-            processor = self.processor
+            processor, torch = self.processor, self.torch
 
             class CompleteObject(self.stopping_criteria):
                 def __call__(self, input_ids, scores, **kwargs):
-                    response = processor.decode(input_ids[0][prompt_length:], skip_special_tokens=True)
-                    if not response.rstrip().endswith("}"):
-                        return False
-                    try:
-                        parse_response(response)
-                    except JudgeError:
-                        return False
-                    return True
+                    generated = input_ids[:, prompt_length:]
+                    endings = processor.batch_decode(generated[:, -8:], skip_special_tokens=True)
+                    completed = []
+                    for index, ending in enumerate(endings):
+                        if generated.shape[-1] >= limits[index]:
+                            completed.append(True)
+                            continue
+                        if not ending.rstrip().endswith("}"):
+                            completed.append(False)
+                            continue
+                        try:
+                            parse_response(processor.decode(generated[index], skip_special_tokens=True))
+                        except JudgeError:
+                            completed.append(False)
+                        else:
+                            completed.append(True)
+                    return torch.tensor(completed, dtype=torch.bool, device=input_ids.device)
 
             with self.torch.inference_mode():
                 sequence = self.model.generate(**inputs, do_sample=False, temperature=None, top_k=None, top_p=None,
-                                               stopping_criteria=[CompleteObject()], max_new_tokens=self.settings.max_new_tokens)[0]
-            tokens = sequence[prompt_length:]
+                                               stopping_criteria=[CompleteObject()], max_new_tokens=max(limits))
+            tokens = sequence[:, prompt_length:]
             eos = self.model.generation_config.eos_token_id
-            end_ids = eos if isinstance(eos, list) else [eos]
-            if len(tokens) >= self.settings.max_new_tokens and int(tokens[-1]) not in end_ids:
+            end_ids = set(eos if isinstance(eos, list) else [eos])
+            results = []
+            for ids, limit in zip(tokens.tolist(), limits, strict=True):
+                ids = ids[:limit]
                 try:
-                    parse_response(self.processor.decode(tokens, skip_special_tokens=True))
-                except JudgeError:
-                    raise JudgeError("model_output_token_cap") from None
-            response = self.processor.decode(tokens, skip_special_tokens=True)
+                    results.append(parse_response(processor.decode(ids, skip_special_tokens=True)))
+                except JudgeError as error:
+                    capped = len(ids) >= limit and not end_ids.intersection(ids)
+                    results.append(JudgeError("model_output_token_cap") if capped else error)
+            return results
         except JudgeError:
             raise
         except Exception as error:
             raise JudgeError(f"inference_{type(error).__name__}") from None
-        return parse_response(response)
 
     def read(self, image):
         return self._generate([image], READ_PROMPT)

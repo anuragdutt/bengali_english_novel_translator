@@ -367,3 +367,29 @@ def test_capped_independent_read_preserves_visual_findings_without_marking_page_
     assert report["pages"][0]["status"] == "unverified"
     assert report["pages"][0]["reason"] == "independent_reading_model_output_token_cap"
     assert [row["category"] for row in _issues(tmp_path)] == ["spelling"]
+
+
+def test_visual_batch_dispatch_keeps_responses_with_their_requests(monkeypatch):
+    from threading import Barrier
+    from types import SimpleNamespace
+
+    from novel import visual_batch
+
+    calls, results = [], {}
+    ready = Barrier(2)
+
+    def generate_batch(requests):
+        calls.append([prompt for _, prompt in requests])
+        if len(requests) > 1:
+            raise JudgeError("synthetic_batch_error")
+        return [{"prompt": requests[0][1]}]
+
+    def task(proxy, index):
+        prompt = f"synthetic-{index}"
+        ready.wait()
+        results[index] = proxy._generate([], prompt)
+
+    monkeypatch.setattr(visual_batch, "VisualJudge", lambda _: SimpleNamespace(generate_batch=generate_batch))
+    visual_batch.run_visual_batches(ocr_verification.JudgeSettings(), 2, task)
+    assert results == {0: {"prompt": "synthetic-0"}, 1: {"prompt": "synthetic-1"}}
+    assert any(len(batch) == 2 for batch in calls)

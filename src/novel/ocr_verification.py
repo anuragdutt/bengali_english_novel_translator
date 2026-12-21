@@ -322,19 +322,31 @@ def _scan_inputs(root: Path, manifest: dict) -> tuple[dict, dict, dict]:
     return segments, layouts, errors
 
 
-def _ocr_worker(root, settings, scope, tile_size, index, workers):
+def _ocr_worker(root, settings, scope, tile_size, batch_size, index, workers):
     manifest = read_manifest(root)
     pages = manifest["pages"]
-    selected = {page["id"] for position, page in enumerate(pages) if position % workers == index}
+    assigned = [page["id"] for position, page in enumerate(pages) if position % workers == index]
     segments, layouts, errors = _scan_inputs(root, manifest)
-    with review_database(root) as db:
-        run = VerificationRun(db, settings, scope, segments, layouts, errors, pages)
-        _scan_report(root, manifest, run, tile_size, selected)
-    if run.interrupted:
-        raise KeyboardInterrupt
+
+    def scan_subset(backend, slot):
+        selected = set(assigned[slot::batch_size])
+        with review_database(root) as db:
+            run = VerificationRun(db, settings, scope, segments, layouts, errors, pages)
+            run.backend = backend
+            _scan_report(root, manifest, run, tile_size, selected)
+        if run.interrupted:
+            raise KeyboardInterrupt
+
+    if batch_size == 1:
+        scan_subset(None, 0)
+    else:
+        from .visual_batch import run_visual_batches
+
+        run_visual_batches(settings, batch_size, scan_subset)
 
 
-def verify_ocr(root: Path, settings: JudgeSettings, *, scope: str, tile_size: int, workers: int = 1) -> int:
+def verify_ocr(root: Path, settings: JudgeSettings, *, scope: str, tile_size: int, workers: int = 1,
+               batch_size: int = 1) -> int:
     if tile_size < 128:
         raise BookError("OCR judge tile size must be at least 128 pixels.")
     _, identity, _ = configured_models(root)
@@ -342,7 +354,10 @@ def verify_ocr(root: Path, settings: JudgeSettings, *, scope: str, tile_size: in
     with book_lock(root), review_database(root) as db:
         manifest = read_manifest(root)
         if workers > 1:
-            run_gpu_workers(_ocr_worker, (root, settings, scope, tile_size), device=settings.device, count=workers)
+            run_gpu_workers(_ocr_worker, (root, settings, scope, tile_size, batch_size), device=settings.device, count=workers)
+            scope = "cached"
+        elif batch_size > 1:
+            _ocr_worker(root, settings, scope, tile_size, batch_size, 0, 1)
             scope = "cached"
         segments, layouts, errors = _scan_inputs(root, manifest)
         run = VerificationRun(db, settings, scope, segments, layouts, errors, manifest["pages"])

@@ -71,8 +71,9 @@ def _verify_ocr(args: argparse.Namespace) -> int:
             raise
         raise BookError("Pillow is required for visual OCR verification. Install the ocr-judge extra.") from None
 
-    settings = JudgeSettings(args.device, args.max_new_tokens)
-    return verify_ocr(args.book.resolve(), settings, scope=args.scope, tile_size=args.tile_size, workers=args.workers)
+    settings = JudgeSettings(args.device, args.max_new_tokens, max_reading_tokens=args.max_reading_tokens)
+    return verify_ocr(args.book.resolve(), settings, scope=args.scope, tile_size=args.tile_size, workers=args.workers,
+                      batch_size=args.batch_size)
 
 
 def _ocr_review(args: argparse.Namespace) -> int:
@@ -194,8 +195,10 @@ def main(argv: list[str] | None = None) -> int:
     verification.add_argument("--scope", choices=("all", "changed"), default="changed")
     verification.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     verification.add_argument("--workers", type=_positive_int, default=1, help="Independent workers on visible CUDA devices.")
+    verification.add_argument("--batch-size", type=_positive_int, default=1, help="Maximum simultaneous visual requests per worker.")
     verification.add_argument("--tile-size", type=_positive_int, default=1024, help="Maximum crop side in pixels.")
     verification.add_argument("--max-new-tokens", type=_positive_int, default=1024)
+    verification.add_argument("--max-reading-tokens", type=_positive_int, help="Separate token allowance for independent scan readings.")
     verification.set_defaults(handler=_verify_ocr)
     ocr_review = commands.add_parser("ocr-review", help="Record or undo a visual OCR review decision.")
     ocr_review.add_argument("--issue", required=True, help="Issue ID from the visual OCR review.")
