@@ -2,7 +2,7 @@
 
 Turn a scanned Bengali novel into an editable Bengali transcription and an English translation. A reader should be able to check any English passage against its Bengali source and the original page, correct a mistake and resume without processing the whole book again.
 
-**Status — Stage 1 complete.** The editable install, CLI smoke checks and offline test suite passed on Guppy. The remaining stages are planned.
+**Status — Stages 1 and 2 complete.** The CLI, PDF and scan ingestion, and Bengali OCR passed acceptance checks on Guppy. Stages 3 onward are planned.
 
 ## Start on Guppy
 
@@ -78,6 +78,7 @@ Also accept a folder of numbered scans or a UTF-8 text file. For text input, ski
 |---|---|
 | `manifest.json` | Input hashes, stable page IDs, source order and processing settings |
 | `pages/00001.png` | Rendered page linked to the original input |
+| `pages/processed/00001.png` | Oriented, deskewed or thresholded OCR image when it differs from the raw page |
 | `ocr/00001.json` | Raw OCR, word boxes and confidence values |
 | `bn/00001.txt` | Editable Bengali transcription |
 | `layout/00001.json` | Source coordinates, page labels, ordered blocks, paragraphs, physical lines and style spans |
@@ -95,7 +96,7 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 | Stage | Deliverable | Status |
 |---|---|---|
 | 1 | Environment and CLI | Complete on Guppy. Editable install, `novel --help`, `novel doctor` and 11 offline tests passed. |
-| 2 | Page ingestion and Bengali OCR | Planned |
+| 2 | Page ingestion and Bengali OCR | Complete on Guppy. 20 tests passed, including real synthetic Bengali OCR. One page from each local PDF was rendered and recognized. |
 | 3 | Layout-preserving correction and passage alignment | Planned |
 | 3B | Independent visual verification and error review | Planned |
 | 4 | Local translation | Planned |
@@ -143,6 +144,37 @@ The Python package groups are `ocr` (Pillow), `translation` (PyTorch, Transforme
 - Capture the full page dimensions, rotation, crop and deskew transforms. Map all detected regions back to original image coordinates. Keep the scan index distinct from the printed page label, including Bengali numerals or unnumbered pages. Preserve headers, folios, footnotes and illustrations as separate blocks.
 - On Debian or Ubuntu the relevant system packages are `poppler-utils tesseract-ocr tesseract-ocr-ben`. Check `tesseract --list-langs` for `ben`. Document user-space alternatives if installation requires admin access.
 - **Pass when** page 2 precedes page 10, a synthetic Bengali scan produces real OCR output, blank pages remain accounted for and an interrupted run resumes without overwriting a correction. Record the reference and recognized text for synthetic examples.
+
+#### Guppy OCR setup
+
+Poppler was already available on Guppy. The following user-space setup uses the existing Tesseract shared libraries, extracts the Ubuntu executable and `ben` language pack into `.venv`, and requires no system installation. Run the setup once from the project root.
+
+```bash
+uv pip install --python .venv/bin/python -e '.[ocr,test]'
+ocr_root="$PWD/.venv/ocr-tools"
+mkdir -p "$ocr_root/packages"
+(
+  cd "$ocr_root/packages"
+  apt-get download tesseract-ocr=5.3.4-1build5 tesseract-ocr-ben=1:4.1.0-2
+  for package in ./*.deb; do dpkg-deb -x "$package" "$ocr_root"; done
+)
+ln -s ../ocr-tools/usr/bin/tesseract .venv/bin/tesseract
+```
+
+Activate the environment and select the extracted language data for each OCR shell. Use a distinct work directory for each PDF. `--limit 1` on both commands checks the first page while retaining the full page inventory. To resume the full book, run both commands again with the same input, directory and rendering settings and omit the limit.
+
+```bash
+source .venv/bin/activate
+export TESSDATA_PREFIX="$VIRTUAL_ENV/ocr-tools/usr/share/tesseract-ocr/5/tessdata"
+novel doctor
+novel ingest 'books/your-book.pdf' --book data/your-book --limit 1
+novel ocr --book data/your-book --limit 1
+NOVEL_TEST_BENGALI_FONT=/usr/share/fonts/truetype/noto/NotoSerifBengali-Regular.ttf python -m pytest -q
+```
+
+`novel ingest` accepts an individual scan, a folder of ordered scans, a PDF or UTF-8 `.txt`. PDFs default to 300 dpi. `--deskew` applies an explicit angle and `--threshold` applies optional binarization. The manifest records source hashes, page rotation, PDF media and crop boxes, and the transform back to the original raster. The OCR record keeps Tesseract's raw TSV and hOCR, with word confidence, text hierarchy and illustration boxes where detected. A marginal page number is recorded as a candidate when unambiguous. Scan numbering stays independent of printed numbering. Blank and unreadable pages keep their IDs. OCR reuses completed records and preserves existing editable Bengali files.
+
+The real synthetic OCR test used the reference `বৃষ্টি থেমে গেছে। মীরা জানালা খুলল।` and recognized `বৃষ্টি থেমে গেছে। মীরা জানালা খুলল।`. The suite also covered natural scan ordering, blank and unreadable pages, orientation, and an interrupted OCR run with a manual correction. The two PDF smoke tests recognized the first page of each book (96 and 114 pages). Real book OCR accuracy has yet to be measured.
 
 ### Stage 3 — Correction and passage alignment
 
