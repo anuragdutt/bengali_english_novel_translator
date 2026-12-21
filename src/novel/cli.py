@@ -39,13 +39,91 @@ def _ocr(args: argparse.Namespace) -> int:
     return ocr(args.book.resolve(), limit=args.limit)
 
 
+def _boundary(value: str) -> tuple[str, str]:
+    start, separator, end = value.partition(":")
+    if not separator or not start.isascii() or not start.isdecimal() or not end.isascii() or not end.isdecimal():
+        raise argparse.ArgumentTypeError("expected consecutive scan numbers in FROM:TO form")
+    return start.zfill(5), end.zfill(5)
+
+
+def _align(args: argparse.Namespace) -> int:
+    from .align import align
+
+    return align(args.book.resolve(), add=args.join, remove=args.unjoin)
+
+
+def _review(args: argparse.Namespace) -> int:
+    if args.phase == "translation":
+        from .translation_verification import verify_translation
+
+        return verify_translation(args.book.resolve(), refresh_only=True)
+    from .align import align
+
+    return align(args.book.resolve(), review=True)
+
+
+def _verify_ocr(args: argparse.Namespace) -> int:
+    from .ocr_judge import JudgeSettings
+    try:
+        from .ocr_verification import verify_ocr
+    except ModuleNotFoundError as error:
+        if error.name != "PIL":
+            raise
+        raise BookError("Pillow is required for visual OCR verification. Install the ocr-judge extra.") from None
+
+    settings = JudgeSettings(args.device, args.max_new_tokens)
+    return verify_ocr(args.book.resolve(), settings, scope=args.scope, tile_size=args.tile_size)
+
+
+def _ocr_review(args: argparse.Namespace) -> int:
+    from .ocr_review import review_decision
+
+    if (args.action == "edit") != (args.from_file is not None):
+        raise BookError("Use --from-file with the edit action only.")
+    return review_decision(args.book.resolve(), args.issue, args.action, args.from_file)
+
+
+def _translate(args: argparse.Namespace) -> int:
+    from .model_identity import configured_models
+    from .translate import translate
+    from .translation_model import ModelSettings
+
+    settings = ModelSettings(args.model, args.device, args.precision, args.beams, args.max_new_tokens)
+    configured_models(args.book.resolve(), args.model)
+    return translate(args.book.resolve(), settings, batch_size=args.batch_size,
+                     trust_reviewed_code=args.trust_reviewed_code)
+
+
+def _override_translation(args: argparse.Namespace) -> int:
+    from .translate import override_translation
+
+    return override_translation(args.book.resolve(), args.passage, args.from_file)
+
+
+def _verify_translation(args: argparse.Namespace) -> int:
+    from .translation_verification import verify_translation
+
+    return verify_translation(args.book.resolve(), scope=args.scope, device=args.device,
+                              max_new_tokens=args.max_new_tokens, batch_size=args.batch_size)
+
+
+def _translation_review(args: argparse.Namespace) -> int:
+    from .translation_verification import decide_translation
+
+    if (args.action == "edit") != (args.from_file is not None):
+        raise BookError("Use --from-file with the edit action only.")
+    return decide_translation(args.book.resolve(), args.issue, args.action, args.from_file)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="novel", description="Bengali OCR and English translation pipeline."
     )
     commands = parser.add_subparsers(dest="command", required=True)
     doctor = commands.add_parser("doctor", help="Check the local environment.")
-    doctor.set_defaults(handler=lambda args: run_doctor())
+    doctor.add_argument("--book", type=Path, help="Validate this book's independent checkpoint configuration.")
+    doctor.add_argument("--translator", choices=("1b", "200m"), default="1b")
+    doctor.set_defaults(handler=lambda args: run_doctor(args.book, args.translator))
     ingest = commands.add_parser("ingest", help="Import a PDF, scans, or UTF-8 text.")
     ingest.add_argument("input", type=Path)
     ingest.add_argument("--dpi", type=_positive_int, default=300, help="PDF rendering resolution (default 300).")
@@ -54,9 +132,53 @@ def main(argv: list[str] | None = None) -> int:
     ingest.set_defaults(handler=_ingest)
     ocr = commands.add_parser("ocr", help="Run or resume Bengali OCR on imported pages.")
     ocr.set_defaults(handler=_ocr)
+    align = commands.add_parser("align", help="Map Bengali corrections and assemble reading passages.")
+    align.add_argument("--join", action="append", type=_boundary, help="Join two consecutive scans (FROM:TO).")
+    align.add_argument("--unjoin", action="append", type=_boundary, help="Undo a cross-scan join (FROM:TO).")
+    align.set_defaults(handler=_align)
+    review = commands.add_parser("review", help="Write the offline Bengali or translation review.")
+    review.add_argument("--phase", choices=("ocr", "translation"), default="ocr")
+    review.set_defaults(handler=_review)
+    verification = commands.add_parser("verify-ocr", help="Compare Bengali corrections against raw scan pixels.")
+    verification.add_argument("--scope", choices=("all", "changed"), default="changed")
+    verification.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    verification.add_argument("--tile-size", type=_positive_int, default=1024, help="Maximum crop side in pixels.")
+    verification.add_argument("--max-new-tokens", type=_positive_int, default=1024)
+    verification.set_defaults(handler=_verify_ocr)
+    ocr_review = commands.add_parser("ocr-review", help="Record or undo a visual OCR review decision.")
+    ocr_review.add_argument("--issue", required=True, help="Issue ID from the visual OCR review.")
+    ocr_review.add_argument("--action", required=True, choices=("accept", "edit", "dismiss", "defer", "undo"))
+    ocr_review.add_argument("--from-file", type=Path, help="Use one UTF-8 Bengali replacement line with --action edit.")
+    ocr_review.set_defaults(handler=_ocr_review)
+    translation = commands.add_parser("translate", help="Run or resume local Bengali-to-English translation.")
+    translation.add_argument("--model", choices=("1b", "200m"), default="1b")
+    translation.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    translation.add_argument("--precision", choices=("float32", "float16", "bfloat16"), default="float32")
+    translation.add_argument("--batch-size", type=_positive_int, default=8)
+    translation.add_argument("--beams", type=_positive_int, default=5)
+    translation.add_argument("--max-new-tokens", type=_positive_int, default=255)
+    translation.add_argument("--trust-reviewed-code", action="store_true",
+                             help="Load code from the pinned local checkpoint after reviewing it.")
+    translation.set_defaults(handler=_translate)
+    override = commands.add_parser("override-translation", help="Save a manual English translation for a passage.")
+    override.add_argument("--passage", required=True, help="Passage ID from segments.jsonl.")
+    override.add_argument("--from-file", required=True, type=Path, help="UTF-8 file with the English replacement.")
+    override.set_defaults(handler=_override_translation)
+    bilingual = commands.add_parser("verify-translation", help="Check the English draft against corrected Bengali.")
+    bilingual.add_argument("--scope", choices=("all", "changed"), default="changed")
+    bilingual.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    bilingual.add_argument("--batch-size", type=_positive_int, default=4)
+    bilingual.add_argument("--max-new-tokens", type=_positive_int, default=256)
+    bilingual.set_defaults(handler=_verify_translation)
+    bilingual_review = commands.add_parser("translation-review", help="Record or undo a bilingual review decision.")
+    bilingual_review.add_argument("--issue", required=True, help="Issue ID from the translation report.")
+    bilingual_review.add_argument("--action", required=True, choices=("accept", "edit", "dismiss", "defer", "undo"))
+    bilingual_review.add_argument("--from-file", type=Path, help="UTF-8 replacement for the exact proposed English span.")
+    bilingual_review.set_defaults(handler=_translation_review)
     for command in (ingest, ocr):
-        command.add_argument("--book", required=True, type=Path, help="Local book work directory.")
         command.add_argument("--limit", type=_positive_int, help="Process only the first N pages.")
+    for command in (ingest, ocr, align, review, verification, ocr_review, translation, override, bilingual, bilingual_review):
+        command.add_argument("--book", required=True, type=Path, help="Local book work directory.")
     args = parser.parse_args(argv)
     try:
         return args.handler(args)

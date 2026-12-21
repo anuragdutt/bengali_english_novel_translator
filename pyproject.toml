@@ -12,7 +12,27 @@ dependencies = []
 
 [project.optional-dependencies]
 ocr = ["Pillow"]
-translation = ["torch>=2.5", "transformers>=4.51", "IndicTransToolkit"]
+translation = [
+    "torch>=2.5,<3",
+    "transformers==4.57.6",
+    "huggingface-hub>=0.34,<1",
+    "sentencepiece>=0.2,<1",
+    "IndicTransToolkit==1.1.1",
+]
+evaluation = ["RapidFuzz>=4.0.1,<5"]
+ocr-judge = [
+    "Pillow",
+    "torch>=2.5,<3",
+    "torchvision>=0.20,<1",
+    "transformers==4.57.6",
+    "huggingface-hub>=0.34,<1",
+]
+translation-judge = [
+    "Pillow",
+    "torch>=2.6,<3",
+    "transformers==5.20.2",
+    "huggingface-hub>=1.31,<3",
+]
 test = ["pytest>=8,<9"]
 
 [project.scripts]

@@ -2,7 +2,7 @@
 
 Turn a scanned Bengali novel into an editable Bengali transcription and an English translation. A reader should be able to check any English passage against its Bengali source and the original page, correct a mistake and resume without processing the whole book again.
 
-**Status — Stages 1 and 2 complete.** The CLI, PDF and scan ingestion, and Bengali OCR passed acceptance checks on Guppy. Stages 3 onward are planned.
+**Status — Stages 1, 2, 3, 3B, 4 and 4B complete.** The pipeline runs through independent bilingual verification on Guppy. Stage 5 dependencies are declared. Benchmarking and export are planned.
 
 ## Start on Guppy
 
@@ -35,7 +35,7 @@ For each subsequent stage, use the prompt below with the stage number filled in.
 | Independent OCR judge | [Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) via local Transformers, pending Bengali evaluation | Compare the actual scan with corrected text and page layout |
 | Translation | PyTorch and Hugging Face Transformers | Local batched inference without a paid translation API |
 | Model | [IndicTrans2 Indic → English 1B](https://huggingface.co/ai4bharat/indictrans2-indic-en-1B) | Dedicated first-pass translation without chat prompts |
-| Independent translation judge | [Google Gemma 4 E4B IT](https://huggingface.co/google/gemma-4-E4B-it) via local Transformers in text-only mode, pending Bengali evaluation | Compare each English passage with its Bengali source and flag specific corrections |
+| Independent translation judge | [Google Gemma 4 E4B IT](https://huggingface.co/google/gemma-4-E4B-it) via local Transformers in text-only mode | Compare each English passage with its Bengali source and flag specific corrections |
 | Smaller baseline | [IndicTrans2 distilled 200M](https://huggingface.co/ai4bharat/indictrans2-indic-en-dist-200M) | Measure resource use against translation quality |
 | Persistence | SQLite plus UTF-8 text and JSONL | Resume interrupted runs and keep human edits inspectable |
 | Review | Local HTML with page and paragraph links | Compare scan, Bengali and English together |
@@ -62,10 +62,10 @@ novel align --book "$BOOK"
 novel verify-ocr --book "$BOOK" --scope changed
 novel status --book "$BOOK"
 novel translate --book "$BOOK" --model 1b --batch-size 8
-novel verify-translation --book "$BOOK" --scope all
+.venv-translation-judge/bin/novel verify-translation --book "$BOOK" --scope all
 novel review --book "$BOOK" --phase translation
 # Apply or dismiss suggestions in review, then recheck affected passages.
-novel verify-translation --book "$BOOK" --scope changed
+.venv-translation-judge/bin/novel verify-translation --book "$BOOK" --scope changed
 novel export --book "$BOOK" --formats txt,html
 novel status --book "$BOOK"
 ```
@@ -82,10 +82,18 @@ Also accept a folder of numbered scans or a UTF-8 text file. For text input, ski
 | `ocr/00001.json` | Raw OCR, word boxes and confidence values |
 | `bn/00001.txt` | Editable Bengali transcription |
 | `layout/00001.json` | Source coordinates, page labels, ordered blocks, paragraphs, physical lines and style spans |
+| `alignment.json` | Optional cross-scan joins, line roles and confirmed printed page labels |
+| `review/index.html` | Offline Bengali correction review with scan, line and passage links |
+| `review/ocr.html` and `review/ocr-status.json` | Visual OCR report and scan, crop and join coverage |
+| `review/ocr-evidence/` | Local scan crops with highlighted visual findings |
 | `review/issues.jsonl` | OCR findings, supporting regions and review decisions |
 | `review/issues.csv` | Spreadsheet-friendly list sorted by scan, paragraph and line |
 | `review/translation-issues.jsonl` and `review/translation-issues.csv` | English corrections, Bengali source references and decision history |
+| `review/translation.html` and `review/translation-status.json` | Offline bilingual review and per-passage judge coverage |
+| `review/translation-evidence/` and `review/translation-ocr-requests.jsonl` | Source scan crops and requests to verify suspect Bengali |
+| `models.json` and `translation-glossary.json` | Optional pinned judge checkpoints and approved Bengali-to-English terms |
 | `segments.jsonl` | Ordered passages with page IDs, source spans and paragraph boundaries |
+| `translations.jsonl` | Ordered English draft with passage IDs, source spans, model provenance and per-passage status |
 | `state.sqlite` | Stage status, errors, cached translations and manual overrides |
 | `exports/` | Bengali and English books, bilingual HTML and review report |
 
@@ -97,11 +105,11 @@ Preserve original scans and raw OCR. Never silently replace corrected files. Wri
 |---|---|---|
 | 1 | Environment and CLI | Complete on Guppy. Editable install, `novel --help`, `novel doctor` and 11 offline tests passed. |
 | 2 | Page ingestion and Bengali OCR | Complete on Guppy. 20 tests passed, including real synthetic Bengali OCR. One page from each local PDF was rendered and recognized. |
-| 3 | Layout-preserving correction and passage alignment | Planned |
-| 3B | Independent visual verification and error review | Planned |
-| 4 | Local translation | Planned |
-| 4B | Independent Bengali-to-English verification and correction review | Planned |
-| 5 | Quality and resource evaluation | Planned |
+| 3 | Layout-preserving correction and passage alignment | Complete on Guppy. 28 tests passed, including reversible cross-scan joins, source coverage and stable IDs after edits. |
+| 3B | Independent visual verification and error review | Complete on Guppy. 49 tests passed. The pinned Qwen model ran on synthetic scans with real CPU inference. Accuracy limitations are recorded below. |
+| 4 | Local translation | Complete on Guppy with the real 200M checkpoint and 36 passing tests. An unchanged run reused three translations, and a one-sentence edit regenerated one. The 1B checkpoint still requires access. |
+| 4B | Independent Bengali-to-English verification and correction review | Complete on Guppy. 61 tests passed. Offline Gemma and structural checks surfaced all six seeded defects across eight synthetic passages. See the findings and limitations below. |
+| 5 | Quality and resource evaluation | Evaluation dependencies declared. Benchmarking is planned. |
 | 6 | Bilingual review and export | Planned |
 | 7 | Optional literary refinement and ebook output | Planned |
 
@@ -189,6 +197,16 @@ The real synthetic OCR test used the reference `বৃষ্টি থেমে 
 
 Number scans, visible paragraph fragments and physical text lines from 1 in reading order. Paragraph numbers and page-wide line numbers restart on each scan. Also record the line within the paragraph. Use stable internal IDs so reflow, browser width and text edits do not change the source references. For a missing line use the visible scan region and neighboring anchors. If a number cannot be established, label it uncertain and show the region instead of inventing a number.
 
+#### Run alignment and review
+
+After OCR, run `novel align --book "$BOOK"` to write the layout files and `segments.jsonl`. Run `novel review --book "$BOOK"` to refresh those files and generate `review/index.html`. Open the report locally, edit the linked `bn/*.txt` files in a UTF-8 editor, and rerun the review. The report flags low-confidence OCR, unmatched lines, pending pages and possible cross-scan continuations. Source spans use half-open Unicode character offsets within the editable line and within the passage. Each span carries a stable line ID and the original scan box when available.
+
+Use `novel align --book "$BOOK" --join 1:2` to join the last reading paragraph of scan 1 with the first of scan 2. Use `--unjoin 1:2` to reverse it. These use scan indexes and persist the decision in `alignment.json`. Possible joins stay separate until confirmed.
+
+For typography that needs manual confirmation, set `roles` in `alignment.json` using line IDs from the layout files. Supported roles are `body`, `heading`, `dialogue`, `verse`, `header`, `footer`, `folio`, `footnote` and `ornament`. Verse keeps its line breaks in the reading text. Page furniture stays in the layout and review, while the reading text excludes identified furniture. Set `printed_page_labels` to map a scan ID such as `00001` to its confirmed printed label. The scan remains the reference when OCR supplies no style or a line has ambiguous coordinates.
+
+On Guppy, the test suite passed with `python -m pytest -q` using the Stage 2 Bengali font and Tesseract setup. A synthetic cross-scan sentence appeared once after joining and split again after undo. The tests also checked full reading-text coverage, preserved punctuation and source spans, and unchanged passage IDs and hashes after a local correction. A separate end-to-end check confirmed that real Tesseract boxes from a synthetic scan reached its passage records and that every link in the generated review resolved.
+
 ### Stage 3B — Independent visual verification and error review
 
 **Run after alignment and before English translation.** Verify the corrected Bengali transcription against the pixels. Stage 4B checks individual translations. Stage 5 measures both judges against human review. The judge proposes changes. Only the reviewer applies them.
@@ -215,12 +233,67 @@ Every record needs an issue ID, all source locations including paragraph-relativ
 
 **Acceptance checks.** Use synthetic Bengali pages with known geometry and inject a wrong vowel mark, omitted line, duplicated line, swapped paragraphs, lost indent and bad cross-page join. Include a clean control and a hard-to-read crop. Test location accuracy, report navigation, unchanged reruns, stale decisions and failure handling. Run a real visual model on the fixtures and report misses and false alarms separately from deterministic tests. Mark the model check blocked if unavailable.
 
+#### Run the visual OCR judge
+
+The `ocr-judge` extra uses the same Transformers version as translation and adds torchvision for visual processing. Install the PyTorch and torchvision builds appropriate to the device. These commands use the existing CPU PyTorch environment on Guppy and the Apache 2.0 Qwen3-VL checkpoint pinned to revision `ebb281ec70b05090aa6165b016eac8ec08e71b17`. The judge uses the built-in Transformers model class and the local model cache. [Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct)
+
+```bash
+source .venv/bin/activate
+uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu 'torchvision>=0.20,<1'
+uv pip install --python .venv/bin/python -e '.[ocr-judge,test]'
+hf download Qwen/Qwen3-VL-4B-Instruct --revision ebb281ec70b05090aa6165b016eac8ec08e71b17
+novel align --book "$BOOK"
+novel verify-ocr --book "$BOOK" --scope all
+novel review --book "$BOOK"
+```
+
+`--scope changed` reuses unchanged valid comparisons and retries unverified work. The first run compares every available scan, its overlapping crops where needed, and both sides of explicit and possible joins. Independent readings are cached separately from comparisons. CPU is the default. The judge supports `--device cuda` for an assigned GPU. Missing scans, unavailable checkpoints, invalid responses, incomplete decoding and abstentions are visible in coverage. The command exits with a nonzero status when requested scan or join checks remain unverified.
+
+Where the independent reading and raw OCR agree on the printed line, the comparison can also flag a vowel or spelling change, a missing line, or a duplicate in the editable Bengali. These findings still require human review. Tesseract word scores and optional qualitative judge confidence are reported separately.
+
+Open `review/ocr.html` to filter findings and inspect highlighted source regions. The issue IDs also appear in `issues.jsonl` and `issues.csv`. A human can record a decision with `novel ocr-review --book "$BOOK" --issue "$ISSUE_ID" --action accept`, substituting `edit`, `dismiss`, `defer` or `undo` as needed. For `edit`, pass `--from-file` with one UTF-8 Bengali replacement line. Findings involving layout or a cross-page join point to the evidence so the reviewer can correct the alignment manually. After any edit, run `novel align` and `novel verify-ocr --scope changed` again. Translation drafts include the per-scan visual coverage and unresolved issue counts.
+
+On Guppy, the dependency check passed with PyTorch `2.16.0+cpu`, torchvision `0.29.2+cpu` and Transformers `4.57.6`. The real Qwen run checked four synthetic scans and one join. It passed the clean control. On the page with three seeded text defects, the refined comparison used Qwen's independent reading and raw OCR to flag the vowel mark, omitted line and duplicate line. An unchanged rerun reused that check, and all links in both generated reports resolved. A separate recheck left the blurred page unverified and examined both printed join boundaries. The judge missed the seeded paragraph reorder, lost indent and bad join, and the initial run produced spurious spelling findings. These are synthetic observations. Stage 5 will measure judge accuracy on representative pages.
+
 ### Stage 4 — Local translation
 
 - Use [IndicTransToolkit](https://github.com/VarunGumma/IndicTransToolkit) with `ben_Beng` → `eng_Latn`. Load `AutoTokenizer` and `AutoModelForSeq2SeqLM` once per run. Preprocess, tokenize, generate under `torch.inference_mode()`, decode and postprocess in matching order.
 - Review checkpoint code before enabling `trust_remote_code`. Pin a tested revision and compatible package versions. For gated weights, the user must request access on the model page and run `hf auth login` locally. Never embed credentials. Support offline reuse after download.
 - Use CPU float32 or supported GPU precision. Respect the model's actual token limits. Split long passages at safe boundaries and flag capped output. Never silently truncate. Reduce batch size on GPU memory exhaustion and preserve completed batches.
 - **Pass when** an actual checkpoint translates the example below, a second identical run performs no generation, and a one-sentence edit regenerates only affected results. Test failure recovery with a fake backend separately. If weights are unavailable, record the integration check as blocked.
+
+#### Prepare a local checkpoint
+
+The official AI4Bharat 1B and 200M checkpoints are MIT-licensed and gated. Request access on the corresponding model page, then authenticate locally with `hf auth login`. The translate command loads only the pinned revision from the local Hugging Face cache and requires `--trust-reviewed-code` when it needs to load custom model code. It can read a completed translation cache without loading the checkpoint. Review the checkpoint code before using the flag.
+
+| CLI model | Hugging Face repository | Pinned revision |
+|---|---|---|
+| `1b` | `ai4bharat/indictrans2-indic-en-1B` | `ac3daf0ecd37be3b6957764a9179ab2b07fa9d6a` |
+| `200m` | `ai4bharat/indictrans2-indic-en-dist-200M` | `d66a2122ad6d28184f3dc3797b652bd80ae3f65f` |
+
+For a 200M CPU setup, install CPU PyTorch in the existing environment first, then install the translation extra. Use the model and revision above to switch to 1B.
+
+```bash
+source .venv/bin/activate
+uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu 'torch>=2.5,<3'
+uv pip install --python .venv/bin/python -e '.[translation,test]'
+MODEL=ai4bharat/indictrans2-indic-en-dist-200M
+REVISION=d66a2122ad6d28184f3dc3797b652bd80ae3f65f
+hf auth login
+hf download "$MODEL" --revision "$REVISION" \
+  configuration_indictrans.py modeling_indictrans.py tokenization_indictrans.py \
+  config.json tokenizer_config.json dict.SRC.json dict.TGT.json model.SRC model.TGT LICENSE
+# Inspect the downloaded configuration, tokenizer and model code before proceeding.
+hf download "$MODEL" model.safetensors --revision "$REVISION"
+novel align --book "$BOOK"
+novel translate --book "$BOOK" --model 200m --batch-size 4 --trust-reviewed-code
+```
+
+Translation defaults to CPU float32. Use `--device cuda` on an assigned GPU and select `--precision` if needed. Generation checks source and target positions, splits long passages at clause or word boundaries, and flags outputs without an end token as `capped`. Decoder caching is disabled because the pinned IndicTrans2 code expects a legacy tuple cache. A CUDA allocation failure reduces the batch size. Completed batches are committed to `state.sqlite` so interrupted or failed work can be retried. `translations.jsonl` keeps the current source order and references even when two passages share a cached translation.
+
+To save a manual replacement, write English to a local UTF-8 file and run `novel override-translation --book "$BOOK" --passage "$PASSAGE_ID" --from-file "$ENGLISH_FILE"`, then rerun `novel translate` to refresh the draft. A later edit to the Bengali leaves the English in place and marks it `stale_manual` for review.
+
+On Guppy, the pinned 200M checkpoint ran offline on CPU with PyTorch `2.16.0+cpu`, Transformers `4.57.6`, Hugging Face Hub `0.36.2`, SentencePiece `0.2.3` and IndicTransToolkit `1.1.1`. It generated three passages from the synthetic example, reused all three on an unchanged rerun, and regenerated only the edited sentence when the Bengali changed from opening the window to opening the door. The question lost the nuance of “too” and the output added empty quotation marks. Hugging Face still denies access to the 1B checkpoint. The 36-test suite separately used a substitute backend to verify interruption recovery and batch reduction after simulated CUDA memory exhaustion.
 
 ### Stage 4B — Independent Bengali-to-English verification and correction review
 
@@ -255,7 +328,36 @@ Use stable issue IDs and keep the original model output. Let the reader accept, 
 
 **Acceptance checks.** Seed lost negation, a missing clause, a fabricated detail, a wrong speaker, a broken verse and a cross-page omission. Include faithful paraphrases and ambiguous pronouns as controls. Test highlighted locations, both report formats, independent model validation, unavailable judges, undo, reruns and stale decisions. Verify that a clean OCR verdict cannot suppress an English error. Run a real bilingual checkpoint and report misses separately from mocked tests.
 
+#### Run the bilingual judge
+
+Gemma 4 E4B IT is Apache-2.0 licensed. It uses Transformers 5.20.2 in a separate project environment, preserving the tested Stage 3B and Stage 4 runtime. The command uses text only and loads the pinned Gemma configuration and safetensors from the local Hub cache. [Gemma 4 E4B IT](https://huggingface.co/google/gemma-4-E4B-it)
+
+```bash
+uv venv --python /usr/bin/python3.12 .venv-translation-judge
+uv pip install --python .venv-translation-judge/bin/python \
+  --index-url https://download.pytorch.org/whl/cpu 'torch>=2.6,<3'
+uv pip install --python .venv-translation-judge/bin/python -e '.[translation-judge,test]'
+hf download google/gemma-4-E4B-it --revision 4ecc2ba63bcac23ba4a767fc87025b1450f84c9c
+source .venv-translation-judge/bin/activate
+novel doctor --book "$BOOK" --translator 200m
+novel verify-translation --book "$BOOK" --scope all
+novel review --book "$BOOK" --phase translation
+```
+
+Use `--scope changed` to reuse successful checks and recheck changed, failed and neighboring passages. The command defaults to CPU, supports `--batch-size`, and exits with a nonzero status if any checks are unverified or uncertain or if the draft has extra rows. The status file counts stale checks and coverage separately from findings. Supply an optional `translation-glossary.json` object mapping Bengali terms to approved English equivalents. Only entries present in the passage or neighboring Bengali context are sent to the judge. An optional book-level `models.json` can set `ocr_judge` or `translation_judge` to objects with `model_id` and a pinned `revision`. Both `novel doctor` and verification check the actual cached model family, including its aliases. The 1B and 200M translator remain selectable through `novel translate --model`.
+
+Open `review/translation.html` for highlighted English evidence, linked scan crops, pending OCR requests and decision history. To apply an exact proposed correction, run `novel translation-review --book "$BOOK" --issue "$ISSUE_ID" --action accept`. The same command supports `edit`, `dismiss`, `defer` and `undo`. Use `edit --from-file "$ENGLISH_FILE"` to supply your own text for the exact highlighted span. The edit updates only that passage, keeps the original model output, and marks the revised passage for recheck. Use `novel verify-translation --scope changed` after decisions or manual English edits. No OCR inference is needed for English-only changes.
+
+#### Guppy acceptance results
+
+- The full suite passed 61 tests, including the real Bengali Tesseract check. All 12 Stage 4B tests also passed in `.venv-translation-judge`. These tests used substitute judge responses to exercise evidence validation, stale checks, review actions and recovery.
+- The pinned Gemma checkpoint ran offline on CPU with PyTorch 2.16.0+cpu, Transformers 5.20.2, Hub 2.8.0 and prompt version 3. It found the lost negation, missing clause, invented detail, wrong speaker and cross-page omission. The structural check found the broken verse. Both controls passed, and all eight passages received a valid verdict.
+- Gemma added a false pronoun finding to the broken verse and mislabeled the speaker error as a name issue. It identified the cross-page omission and proposed restoring the final action, but its explanation misdescribed which action was missing. The single-page omission had an approximate English insertion location, and several findings had no proposed replacement.
+- An unchanged run reused all eight checks without loading the model. The generated source links and both cross-page scan crops resolved. Accepting and undoing Gemma's speaker correction from the main environment restored the exact English draft and preserved the Bengali files and original model output.
+
 ### Stage 5 — Evaluate on representative pages
+
+Install the optional dependencies into the project environment with `uv pip install --python .venv/bin/python -e '.[evaluation]'`. RapidFuzz provides Levenshtein distances for OCR character and word error rates. Evaluation reuses the existing OCR and model dependencies for inference and resource measurement. [RapidFuzz](https://pypi.org/project/RapidFuzz/)
 
 Use 5–10 privately held pages covering narration, dialogue, old typography and a poor scan. Prepare a manually verified Bengali sample. Compare translation from corrected text with translation from raw OCR to isolate OCR errors.
 

@@ -12,6 +12,6 @@ def test_help_lists_doctor(capsys):
 
 
 def test_doctor_propagates_exit_code(monkeypatch):
-    monkeypatch.setattr(cli, "run_doctor", lambda: 1)
+    monkeypatch.setattr(cli, "run_doctor", lambda *_: 1)
 
     assert cli.main(["doctor"]) == 1
